@@ -29,7 +29,7 @@ wgpu-28 = [
 # cef-dll-sys) and activates working implementations of CefRuntime and the
 # platform producers. Without this feature the crate still compiles but all
 # producer constructors return a pending-wiring error.
-cef-runtime = ["dep:base64", "dep:cef", "dep:serde_json"]
+cef-runtime = ["dep:base64", "dep:cef", "dep:serde_json", "wgpu-30"]
 # Enable the OnPaint CPU-bitmap fallback path. Always available regardless of
 # GPU support, but requires a texture upload per frame.
 cpu-paint-fallback = []
