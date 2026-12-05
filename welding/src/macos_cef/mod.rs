@@ -55,6 +55,13 @@ pub struct MacosCefConfig {
 struct WeldRenderHandlerInner {
     frame_slot: Arc<Mutex<PendingFrameSlot>>,
     popup_slot: Arc<Mutex<PendingFrameSlot>>,
+    cpu_frame_slot: Arc<Mutex<Option<crate::native_frame::CpuBitmap>>>,
+    cpu_popup_slot: Arc<Mutex<Option<crate::native_frame::CpuBitmap>>>,
+    frame_transfer: crate::FrameTransfer,
+    host_context: Option<HostWgpuContext>,
+    saw_cpu_frame: Arc<AtomicBool>,
+    frame_error: Arc<Mutex<Option<String>>>,
+    popup_error: Arc<Mutex<Option<String>>>,
     popup: Arc<crate::popup::PopupState>,
     cursor: Arc<crate::cursor::LatestCursor>,
     ime: Arc<crate::ime::LatestComposition>,
@@ -93,6 +100,18 @@ pub struct MacosCefProducer {
     #[cfg(feature = "cef-runtime")]
     metrics: Arc<Mutex<crate::view::ViewMetrics>>,
     frame_slot: Arc<Mutex<PendingFrameSlot>>,
+    #[cfg(feature = "cef-runtime")]
+    cpu_frame_slot: Arc<Mutex<Option<crate::native_frame::CpuBitmap>>>,
+    #[cfg(feature = "cef-runtime")]
+    cpu_popup_slot: Arc<Mutex<Option<crate::native_frame::CpuBitmap>>>,
+    frame_transfer: crate::FrameTransfer,
+    accelerated_enabled: bool,
+    #[cfg(feature = "cef-runtime")]
+    saw_cpu_frame: Arc<AtomicBool>,
+    #[cfg(feature = "cef-runtime")]
+    frame_error: Arc<Mutex<Option<String>>>,
+    #[cfg(feature = "cef-runtime")]
+    popup_error: Arc<Mutex<Option<String>>>,
     #[cfg(feature = "cef-runtime")]
     popup_slot: Arc<Mutex<PendingFrameSlot>>,
     #[cfg(feature = "cef-runtime")]
@@ -136,6 +155,8 @@ pub struct PreparedMacosCefProfile {
     context: cef::RequestContext,
     #[cfg(feature = "cef-runtime")]
     ready: Arc<AtomicBool>,
+    host_context: Option<HostWgpuContext>,
+    frame_transfer: crate::FrameTransfer,
 }
 
 // needless_return: cfg-dispatch bodies end in `return X;` because a cfg-gated
@@ -144,6 +165,20 @@ pub struct PreparedMacosCefProfile {
 #[allow(clippy::needless_return)]
 impl MacosCefProducer {
     pub fn new(_runtime: &CefRuntime, config: MacosCefConfig) -> Result<Self, WeldError> {
+        Self::new_with_transfer(_runtime, config, None, crate::FrameTransfer::PreferGpu)
+    }
+
+    /// Construct with an explicit source policy and optional host device.
+    /// GPU-only requires a Metal host context. PreferGpu uses CPU paints when
+    /// no compatible Metal host is supplied and snapshots to owned host
+    /// textures when accelerated CEF paint is available.
+    pub fn new_with_transfer(
+        _runtime: &CefRuntime,
+        config: MacosCefConfig,
+        host_context: Option<&HostWgpuContext>,
+        frame_transfer: crate::FrameTransfer,
+    ) -> Result<Self, WeldError> {
+        Self::validate_transfer(host_context, frame_transfer)?;
         #[cfg(feature = "cef-runtime")]
         {
             if config.surface.user_data_dir.is_some() {
@@ -155,16 +190,45 @@ impl MacosCefProducer {
                 ));
             }
             let mut request_context = crate::profile::create(_runtime, &config.surface)?;
-            return Self::new_with_request_context(&config, &mut request_context);
+            return Self::new_with_request_context(
+                &config,
+                &mut request_context,
+                host_context,
+                frame_transfer,
+            );
         }
 
         #[cfg(not(feature = "cef-runtime"))]
         {
-            let _ = (_runtime, config);
+            let _ = (_runtime, config, host_context, frame_transfer);
             Err(WeldError::SurfaceCreation(
                 "macOS CEF vtable wiring requires the `cef-runtime` feature".into(),
             ))
         }
+    }
+
+    fn validate_transfer(
+        host_context: Option<&HostWgpuContext>,
+        frame_transfer: crate::FrameTransfer,
+    ) -> Result<(), WeldError> {
+        if frame_transfer == crate::FrameTransfer::GpuOnly {
+            if let Some(host) = host_context {
+                if host.backend != crate::native_frame::InteropBackend::Metal {
+                    return Err(crate::native_frame::ImportError::BackendMismatch {
+                        frame: crate::native_frame::NativeFrameKind::MetalTextureRef,
+                        wgpu: host.backend,
+                    }
+                    .into());
+                }
+            }
+        }
+        if frame_transfer == crate::FrameTransfer::GpuOnly && host_context.is_none() {
+            return Err(crate::native_frame::ImportError::InvalidFrame(
+                "CEF GPU-only transfer requires a host Metal device",
+            )
+            .into());
+        }
+        Ok(())
     }
 
     /// Create the isolated context during a winit callback.
@@ -176,18 +240,35 @@ impl MacosCefProducer {
         runtime: &CefRuntime,
         config: &MacosCefConfig,
     ) -> Result<PreparedMacosCefProfile, WeldError> {
+        Self::prepare_profile_with_transfer(runtime, config, None, crate::FrameTransfer::PreferGpu)
+    }
+
+    /// Prepare a persistent profile for a producer with an explicit transfer
+    /// policy and host Metal context. Pump CEF as for `prepare_profile`.
+    pub fn prepare_profile_with_transfer(
+        runtime: &CefRuntime,
+        config: &MacosCefConfig,
+        host_context: Option<&HostWgpuContext>,
+        frame_transfer: crate::FrameTransfer,
+    ) -> Result<PreparedMacosCefProfile, WeldError> {
+        Self::validate_transfer(host_context, frame_transfer)?;
         #[cfg(feature = "cef-runtime")]
         {
             let ready = Arc::new(AtomicBool::new(false));
             let mut handler = RequestContextReadyHandler::new(ready.clone());
             let context =
                 crate::profile::create_with_handler(runtime, &config.surface, Some(&mut handler))?;
-            return Ok(PreparedMacosCefProfile { context, ready });
+            return Ok(PreparedMacosCefProfile {
+                context,
+                ready,
+                host_context: host_context.cloned(),
+                frame_transfer,
+            });
         }
 
         #[cfg(not(feature = "cef-runtime"))]
         {
-            let _ = (runtime, config);
+            let _ = (runtime, config, host_context, frame_transfer);
             Err(WeldError::SurfaceCreation(
                 "macOS CEF vtable wiring requires the `cef-runtime` feature".into(),
             ))
@@ -205,7 +286,13 @@ impl MacosCefProducer {
             if !profile.ready.load(Ordering::Acquire) {
                 return Ok(None);
             }
-            return Self::new_with_request_context(config, &mut profile.context).map(Some);
+            return Self::new_with_request_context(
+                config,
+                &mut profile.context,
+                profile.host_context.as_ref(),
+                profile.frame_transfer,
+            )
+            .map(Some);
         }
 
         #[cfg(not(feature = "cef-runtime"))]
@@ -221,6 +308,8 @@ impl MacosCefProducer {
     fn new_with_request_context(
         config: &MacosCefConfig,
         request_context: &mut cef::RequestContext,
+        host_context: Option<&HostWgpuContext>,
+        frame_transfer: crate::FrameTransfer,
     ) -> Result<Self, WeldError> {
         let initial_size = config.surface.initial_size;
         let frame_slot = Arc::new(Mutex::new(PendingFrameSlot::default()));
@@ -230,6 +319,11 @@ impl MacosCefProducer {
             config.surface.scale_factor,
         )));
         let popup_slot = Arc::new(Mutex::new(PendingFrameSlot::default()));
+        let cpu_frame_slot = Arc::new(Mutex::new(None));
+        let cpu_popup_slot = Arc::new(Mutex::new(None));
+        let saw_cpu_frame = Arc::new(AtomicBool::new(false));
+        let frame_error = Arc::new(Mutex::new(None));
+        let popup_error = Arc::new(Mutex::new(None));
         let popup = Arc::new(crate::popup::PopupState::default());
         let cursor = Arc::new(crate::cursor::LatestCursor::default());
         let ime = Arc::new(crate::ime::LatestComposition::default());
@@ -242,6 +336,13 @@ impl MacosCefProducer {
         let inner = WeldRenderHandlerInner {
             frame_slot: frame_slot.clone(),
             popup_slot: popup_slot.clone(),
+            cpu_frame_slot: cpu_frame_slot.clone(),
+            cpu_popup_slot: cpu_popup_slot.clone(),
+            frame_transfer,
+            host_context: host_context.cloned(),
+            saw_cpu_frame: saw_cpu_frame.clone(),
+            frame_error: frame_error.clone(),
+            popup_error: popup_error.clone(),
             popup: popup.clone(),
             cursor: cursor.clone(),
             ime: ime.clone(),
@@ -285,9 +386,12 @@ impl MacosCefProducer {
             events.clone(),
         );
 
+        let accelerated_enabled = frame_transfer != crate::FrameTransfer::CpuOnly
+            && host_context
+                .is_some_and(|host| host.backend == crate::native_frame::InteropBackend::Metal);
         let window_info = cef::WindowInfo {
             windowless_rendering_enabled: 1,
-            shared_texture_enabled: 1,
+            shared_texture_enabled: i32::from(accelerated_enabled),
             // CEF self-drives paints at `windowless_frame_rate`. Setting
             // this to 1 requires the host to call SendExternalBeginFrame.
             external_begin_frame_enabled: 0,
@@ -318,6 +422,13 @@ impl MacosCefProducer {
             browser,
             metrics,
             frame_slot,
+            cpu_frame_slot,
+            cpu_popup_slot,
+            frame_transfer,
+            accelerated_enabled,
+            saw_cpu_frame,
+            frame_error,
+            popup_error,
             popup_slot,
             popup,
             cursor,
@@ -446,18 +557,82 @@ impl MacosCefProducer {
 #[allow(unreachable_code, unused_variables, clippy::needless_return)]
 impl CefSurfaceProducer for MacosCefProducer {
     fn surface_mode(&self) -> CefSurfaceMode {
+        #[cfg(feature = "cef-runtime")]
+        if !self.accelerated_enabled {
+            return CefSurfaceMode::CpuPaint;
+        }
         CefSurfaceMode::AcceleratedPaint
     }
 
     fn acquire_native_frame(&mut self) -> Option<NativeFrame> {
-        self.frame_slot.lock().unwrap().take()
+        self.try_acquire_native_frame().ok().flatten()
+    }
+
+    fn try_acquire_native_frame(&mut self) -> Result<Option<NativeFrame>, WeldError> {
+        #[cfg(feature = "cef-runtime")]
+        {
+            let gpu = self.frame_slot.lock().unwrap().take();
+            let cpu = || {
+                self.cpu_frame_slot
+                    .lock()
+                    .unwrap()
+                    .take()
+                    .map(NativeFrame::CpuBitmap)
+            };
+            match self.frame_transfer {
+                crate::FrameTransfer::GpuOnly => match gpu {
+                    Some(frame @ NativeFrame::HostImportedTexture { .. })
+                    | Some(frame @ NativeFrame::MetalTextureRef(_)) => Ok(Some(frame)),
+                    Some(_) => Err(crate::native_frame::ImportError::InvalidFrame(
+                        "macOS GPU-only transfer received a non-GPU frame",
+                    )
+                    .into()),
+                    None => match crate::callback_lock(&self.frame_error).take() {
+                        Some(error) => {
+                            Err(crate::native_frame::ImportError::FrameCopy(error).into())
+                        },
+                        None if self.saw_cpu_frame.load(Ordering::Acquire) => {
+                            Err(crate::native_frame::ImportError::InvalidFrame(
+                                "CEF produced a CPU frame for a GPU-only host",
+                            )
+                            .into())
+                        },
+                        None => Ok(None),
+                    },
+                },
+                crate::FrameTransfer::CpuOnly => Ok(cpu()),
+                crate::FrameTransfer::PreferGpu => match gpu {
+                    Some(frame) => {
+                        self.cpu_frame_slot.lock().unwrap().take();
+                        crate::callback_lock(&self.frame_error).take();
+                        Ok(Some(frame))
+                    },
+                    None => match cpu() {
+                        Some(frame) => {
+                            crate::callback_lock(&self.frame_error).take();
+                            Ok(Some(frame))
+                        },
+                        None => match crate::callback_lock(&self.frame_error).take() {
+                            Some(error) => {
+                                Err(crate::native_frame::ImportError::FrameCopy(error).into())
+                            },
+                            None => Ok(None),
+                        },
+                    },
+                },
+            }
+        }
+        #[cfg(not(feature = "cef-runtime"))]
+        {
+            Ok(self.frame_slot.lock().unwrap().take())
+        }
     }
 
     fn acquire_frame(
         &mut self,
         ctx: &HostWgpuContext,
     ) -> Result<Option<ImportedTexture>, WeldError> {
-        match self.acquire_native_frame() {
+        match self.try_acquire_native_frame()? {
             None => Ok(None),
             Some(f) => Ok(Some(WgpuTextureImporter::import(f, ctx)?)),
         }
@@ -474,13 +649,55 @@ impl CefSurfaceProducer for MacosCefProducer {
             };
             // CEF reports popup geometry in DIP; hosts draw in physical pixels.
             let rect = self.metrics.lock().unwrap().rect_to_physical(rect);
+            if self.frame_transfer == crate::FrameTransfer::CpuOnly {
+                let Some(bitmap) = self.cpu_popup_slot.lock().unwrap().take() else {
+                    return Ok(None);
+                };
+                let texture = WgpuTextureImporter::import(NativeFrame::CpuBitmap(bitmap), ctx)?;
+                return Ok(Some(crate::surface::PopupSurface { texture, rect }));
+            }
             let frame = self.popup_slot.lock().unwrap().take();
             return match frame {
+                Some(frame) => {
+                    self.cpu_popup_slot.lock().unwrap().take();
+                    Ok(Some(crate::surface::PopupSurface {
+                        texture: WgpuTextureImporter::import(frame, ctx)?,
+                        rect,
+                    }))
+                },
+                None if self.frame_transfer == crate::FrameTransfer::PreferGpu => {
+                    match self.cpu_popup_slot.lock().unwrap().take() {
+                        Some(bitmap) => {
+                            crate::callback_lock(&self.popup_error).take();
+                            let texture =
+                                WgpuTextureImporter::import(NativeFrame::CpuBitmap(bitmap), ctx)?;
+                            Ok(Some(crate::surface::PopupSurface { texture, rect }))
+                        },
+                        None => match crate::callback_lock(&self.popup_error).take() {
+                            Some(error) => {
+                                Err(crate::native_frame::ImportError::FrameCopy(error).into())
+                            },
+                            None => Ok(None),
+                        },
+                    }
+                },
+                None if self.frame_transfer == crate::FrameTransfer::GpuOnly
+                    && crate::callback_lock(&self.popup_error).take().is_some() =>
+                {
+                    Err(crate::native_frame::ImportError::InvalidFrame(
+                        "GPU-only IOSurface popup snapshot failed",
+                    )
+                    .into())
+                },
+                None if self.frame_transfer == crate::FrameTransfer::GpuOnly
+                    && self.saw_cpu_frame.load(Ordering::Acquire) =>
+                {
+                    Err(crate::native_frame::ImportError::InvalidFrame(
+                        "CEF produced a CPU frame for a GPU-only host",
+                    )
+                    .into())
+                },
                 None => Ok(None),
-                Some(f) => Ok(Some(crate::surface::PopupSurface {
-                    texture: WgpuTextureImporter::import(f, ctx)?,
-                    rect,
-                })),
             };
         }
         #[cfg(not(feature = "cef-runtime"))]
@@ -1150,6 +1367,27 @@ impl CefSurfaceProducer for MacosCefProducer {
         }
         self.browser_id = 0;
         Err(pending("cef_browser_host_t::close_browser"))
+    }
+}
+
+#[cfg(test)]
+mod transfer_tests {
+    use super::*;
+
+    #[test]
+    fn cpu_and_preferred_transfer_allow_safe_software_frames_without_host_device() {
+        assert!(MacosCefProducer::validate_transfer(None, crate::FrameTransfer::CpuOnly).is_ok());
+        assert!(MacosCefProducer::validate_transfer(None, crate::FrameTransfer::PreferGpu).is_ok());
+    }
+
+    #[test]
+    fn gpu_only_rejects_missing_host_device() {
+        assert!(matches!(
+            MacosCefProducer::validate_transfer(None, crate::FrameTransfer::GpuOnly),
+            Err(WeldError::Import(
+                crate::native_frame::ImportError::InvalidFrame(_)
+            ))
+        ));
     }
 }
 

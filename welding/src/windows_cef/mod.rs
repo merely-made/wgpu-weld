@@ -32,11 +32,11 @@ use std::sync::{
 use dpi::PhysicalSize;
 
 #[cfg(feature = "cef-runtime")]
-use crate::native_frame::D3d11CallbackFrameCopier;
+use crate::native_frame::{D3d11CallbackFrameCopier, WgpuTextureImporter};
 use crate::{
     error::WeldError,
     native_frame::{
-        Dx12SharedTexture, HostWgpuContext, ImportedTexture, NativeFrame, WgpuTextureImporter,
+        Dx12SharedTexture, HostWgpuContext, ImportedTexture, NativeFrame,
     },
     runtime::CefRuntime,
     surface::{
@@ -66,12 +66,19 @@ pub struct WindowsCefConfig {
 #[derive(Clone)]
 struct WeldRenderHandlerInner {
     frame_slot: Arc<Mutex<Option<Dx12SharedTexture>>>,
+    cpu_frame_slot: Arc<Mutex<Option<crate::native_frame::CpuBitmap>>>,
+    cpu_popup_slot: Arc<Mutex<Option<crate::native_frame::CpuBitmap>>>,
+    frame_transfer: crate::FrameTransfer,
+    saw_cpu_frame: Arc<AtomicBool>,
+    frame_error: Arc<Mutex<Option<String>>>,
+    popup_error: Arc<Mutex<Option<String>>>,
     popup_slot: Arc<Mutex<Option<Dx12SharedTexture>>>,
     popup: Arc<crate::popup::PopupState>,
     cursor: Arc<crate::cursor::LatestCursor>,
     ime: Arc<crate::ime::LatestComposition>,
     next_generation: Arc<AtomicU64>,
-    callback_copier: Arc<D3d11CallbackFrameCopier>,
+    callback_copier: Option<Arc<D3d11CallbackFrameCopier>>,
+    copy_failed: Arc<AtomicBool>,
     events: Arc<WebEventQueue>,
     metrics: Arc<Mutex<crate::view::ViewMetrics>>,
 }
@@ -113,6 +120,20 @@ pub struct WindowsCefProducer {
     #[cfg(feature = "cef-runtime")]
     visible: Arc<AtomicBool>,
     frame_slot: Arc<Mutex<Option<Dx12SharedTexture>>>,
+    #[cfg(feature = "cef-runtime")]
+    cpu_frame_slot: Arc<Mutex<Option<crate::native_frame::CpuBitmap>>>,
+    #[cfg(feature = "cef-runtime")]
+    cpu_popup_slot: Arc<Mutex<Option<crate::native_frame::CpuBitmap>>>,
+    frame_transfer: crate::FrameTransfer,
+    accelerated_enabled: bool,
+    #[cfg(feature = "cef-runtime")]
+    saw_cpu_frame: Arc<AtomicBool>,
+    #[cfg(feature = "cef-runtime")]
+    frame_error: Arc<Mutex<Option<String>>>,
+    #[cfg(feature = "cef-runtime")]
+    popup_error: Arc<Mutex<Option<String>>>,
+    #[cfg(feature = "cef-runtime")]
+    callback_copier: Option<Arc<D3d11CallbackFrameCopier>>,
     #[cfg(feature = "cef-runtime")]
     popup_slot: Arc<Mutex<Option<Dx12SharedTexture>>>,
     #[cfg(feature = "cef-runtime")]
@@ -156,6 +177,19 @@ unsafe impl Send for WindowsCefProducer {}
 // return looks needless to clippy but the idiom requires it.
 #[allow(clippy::needless_return)]
 impl WindowsCefProducer {
+    pub fn reusable_backpressure_count(&self) -> u64 {
+        #[cfg(feature = "cef-runtime")]
+        {
+            self.callback_copier
+                .as_ref()
+                .map_or(0, |copier| copier.backpressure_count())
+        }
+        #[cfg(not(feature = "cef-runtime"))]
+        {
+            0
+        }
+    }
+
     /// Create a CEF browser in OSR (windowless + shared-texture) mode.
     ///
     /// Under `cef-runtime`: wires the CEF `Client` + `RenderHandler` vtables,
@@ -170,10 +204,25 @@ impl WindowsCefProducer {
         config: WindowsCefConfig,
         host_ctx: &HostWgpuContext,
     ) -> Result<Self, WeldError> {
+        Self::new_with_transfer(_runtime, config, host_ctx, crate::FrameTransfer::PreferGpu)
+    }
+
+    /// Create a producer with an explicit GPU/CPU source-transfer policy.
+    pub fn new_with_transfer(
+        _runtime: &CefRuntime,
+        config: WindowsCefConfig,
+        host_ctx: &HostWgpuContext,
+        frame_transfer: crate::FrameTransfer,
+    ) -> Result<Self, WeldError> {
         #[cfg(feature = "cef-runtime")]
         {
             let initial_size = config.surface.initial_size;
             let frame_slot = Arc::new(Mutex::new(None));
+            let cpu_frame_slot = Arc::new(Mutex::new(None));
+            let cpu_popup_slot = Arc::new(Mutex::new(None));
+            let saw_cpu_frame = Arc::new(AtomicBool::new(false));
+            let frame_error = Arc::new(Mutex::new(None));
+            let popup_error = Arc::new(Mutex::new(None));
             let next_generation = Arc::new(AtomicU64::new(0));
             let events = Arc::new(WebEventQueue::default());
             let metrics = Arc::new(Mutex::new(crate::view::ViewMetrics::new(
@@ -185,7 +234,21 @@ impl WindowsCefProducer {
             let visible = Arc::new(AtomicBool::new(true));
             let browser_id = Arc::new(AtomicI32::new(0));
             let browser = Arc::new(Mutex::new(None));
-            let callback_copier = Arc::new(D3d11CallbackFrameCopier::new(host_ctx)?);
+            let accelerated_enabled = frame_transfer != crate::FrameTransfer::CpuOnly
+                && host_ctx.backend == crate::native_frame::InteropBackend::Dx12;
+            if frame_transfer == crate::FrameTransfer::GpuOnly && !accelerated_enabled {
+                return Err(crate::native_frame::ImportError::BackendMismatch {
+                    frame: crate::native_frame::NativeFrameKind::Dx12SharedTexture,
+                    wgpu: host_ctx.backend,
+                }
+                .into());
+            }
+            let callback_copier = if accelerated_enabled {
+                Some(Arc::new(D3d11CallbackFrameCopier::new(host_ctx)?))
+            } else {
+                None
+            };
+            let copy_failed = Arc::new(AtomicBool::new(false));
 
             let popup_slot: Arc<Mutex<Option<Dx12SharedTexture>>> = Arc::new(Mutex::new(None));
             let popup = Arc::new(crate::popup::PopupState::default());
@@ -199,12 +262,19 @@ impl WindowsCefProducer {
 
             let inner = WeldRenderHandlerInner {
                 frame_slot: frame_slot.clone(),
+                cpu_frame_slot: cpu_frame_slot.clone(),
+                cpu_popup_slot: cpu_popup_slot.clone(),
+                frame_transfer,
+                saw_cpu_frame: saw_cpu_frame.clone(),
+                frame_error: frame_error.clone(),
+                popup_error: popup_error.clone(),
                 popup_slot: popup_slot.clone(),
                 popup: popup.clone(),
                 cursor: cursor.clone(),
                 ime: ime.clone(),
                 next_generation,
-                callback_copier,
+                callback_copier: callback_copier.clone(),
+                copy_failed,
                 events: events.clone(),
                 metrics: metrics.clone(),
             };
@@ -257,7 +327,7 @@ impl WindowsCefProducer {
 
             let window_info = cef::WindowInfo {
                 windowless_rendering_enabled: 1,
-                shared_texture_enabled: 1,
+                shared_texture_enabled: i32::from(accelerated_enabled),
                 // CEF self-drives paints at `windowless_frame_rate`. Setting
                 // this to 1 requires the host to call SendExternalBeginFrame.
                 external_begin_frame_enabled: 0,
@@ -293,6 +363,14 @@ impl WindowsCefProducer {
                 close_requested,
                 visible,
                 frame_slot,
+                cpu_frame_slot,
+                cpu_popup_slot,
+                frame_transfer,
+                accelerated_enabled,
+                saw_cpu_frame,
+                frame_error,
+                popup_error,
+                callback_copier,
                 popup_slot,
                 popup,
                 cursor,
@@ -313,7 +391,7 @@ impl WindowsCefProducer {
 
         #[cfg(not(feature = "cef-runtime"))]
         {
-            let _ = (_runtime, config, host_ctx);
+            let _ = (_runtime, config, host_ctx, frame_transfer);
             Err(WeldError::SurfaceCreation(
                 "Windows CEF vtable wiring requires the `cef-runtime` feature".into(),
             ))
@@ -458,24 +536,169 @@ impl WindowsCefProducer {
 #[allow(unreachable_code, unused_variables, clippy::needless_return)]
 impl CefSurfaceProducer for WindowsCefProducer {
     fn surface_mode(&self) -> CefSurfaceMode {
+        #[cfg(feature = "cef-runtime")]
+        if !self.accelerated_enabled {
+            return CefSurfaceMode::CpuPaint;
+        }
         CefSurfaceMode::AcceleratedPaint
     }
 
     fn acquire_native_frame(&mut self) -> Option<NativeFrame> {
-        WindowsCefProducer::acquire_native_frame(self).map(NativeFrame::Dx12SharedTexture)
+        self.try_acquire_native_frame().ok().flatten()
+    }
+
+    fn try_acquire_native_frame(&mut self) -> Result<Option<NativeFrame>, WeldError> {
+        #[cfg(feature = "cef-runtime")]
+        {
+            let gpu = self
+                .frame_slot
+                .lock()
+                .unwrap()
+                .take()
+                .map(NativeFrame::Dx12SharedTexture);
+            let cpu = || {
+                self.cpu_frame_slot
+                    .lock()
+                    .unwrap()
+                    .take()
+                    .map(NativeFrame::CpuBitmap)
+            };
+            match self.frame_transfer {
+                crate::FrameTransfer::GpuOnly => match gpu {
+                    Some(frame) => Ok(Some(frame)),
+                    None => match crate::callback_lock(&self.frame_error).take() {
+                        Some(error) => {
+                            Err(crate::native_frame::ImportError::FrameCopy(error).into())
+                        },
+                        None if self.saw_cpu_frame.load(Ordering::Acquire) => {
+                            Err(crate::native_frame::ImportError::InvalidFrame(
+                                "CEF produced a CPU frame for a GPU-only host",
+                            )
+                            .into())
+                        },
+                        None => Ok(None),
+                    },
+                },
+                crate::FrameTransfer::CpuOnly => Ok(cpu()),
+                crate::FrameTransfer::PreferGpu => match gpu {
+                    Some(frame) => {
+                        self.cpu_frame_slot.lock().unwrap().take();
+                        crate::callback_lock(&self.frame_error).take();
+                        Ok(Some(frame))
+                    },
+                    None => match cpu() {
+                        Some(frame) => {
+                            crate::callback_lock(&self.frame_error).take();
+                            Ok(Some(frame))
+                        },
+                        None => match crate::callback_lock(&self.frame_error).take() {
+                            Some(error) => {
+                                Err(crate::native_frame::ImportError::FrameCopy(error).into())
+                            },
+                            None => Ok(None),
+                        },
+                    },
+                },
+            }
+        }
+        #[cfg(not(feature = "cef-runtime"))]
+        {
+            Ok(self
+                .frame_slot
+                .lock()
+                .unwrap()
+                .take()
+                .map(NativeFrame::Dx12SharedTexture))
+        }
     }
 
     fn acquire_frame(
         &mut self,
         ctx: &HostWgpuContext,
     ) -> Result<Option<ImportedTexture>, WeldError> {
-        self.frame_slot
-            .lock()
-            .unwrap()
-            .take()
-            .map(|frame| WgpuTextureImporter::import_owned_dx12_callback_frame(frame, ctx))
-            .transpose()
-            .map_err(Into::into)
+        #[cfg(feature = "cef-runtime")]
+        {
+            match self.try_acquire_native_frame()? {
+                Some(NativeFrame::Dx12SharedTexture(frame)) => Ok(Some(
+                    WgpuTextureImporter::import_owned_dx12_callback_frame_with_scratch(
+                        frame,
+                        ctx,
+                        self.callback_copier
+                            .as_ref()
+                            .ok_or(WeldError::PlatformUnsupported(
+                                "DX12 frame arrived without an enabled DX12 copier",
+                            ))?
+                            .cache_flush_buffer(),
+                    )?,
+                )),
+                Some(frame @ NativeFrame::CpuBitmap(_)) => {
+                    Ok(Some(WgpuTextureImporter::import(frame, ctx)?))
+                },
+                Some(frame) => Ok(Some(WgpuTextureImporter::import(frame, ctx)?)),
+                None => Ok(None),
+            }
+        }
+        #[cfg(not(feature = "cef-runtime"))]
+        {
+            let _ = ctx;
+            Err(pending("cef-runtime"))
+        }
+    }
+
+    fn acquire_reusable_frame(
+        &mut self,
+        ctx: &HostWgpuContext,
+    ) -> Result<Option<crate::ReusableImportedTexture>, WeldError> {
+        #[cfg(feature = "cef-runtime")]
+        {
+            if self.frame_transfer == crate::FrameTransfer::CpuOnly {
+                return Err(WeldError::PlatformUnsupported(
+                    "the Windows reusable-frame path requires GPU transfer",
+                ));
+            }
+            let Some(callback_copier) = self.callback_copier.as_ref() else {
+                return Err(WeldError::PlatformUnsupported(
+                    "reusable frames require a DX12 host device",
+                ));
+            };
+            callback_copier.enable_reusable_frames();
+            let Some(frame) = self.frame_slot.lock().unwrap().take() else {
+                if self.frame_transfer == crate::FrameTransfer::PreferGpu
+                    && self.cpu_frame_slot.lock().unwrap().is_some()
+                {
+                    return Err(crate::native_frame::ImportError::TransferMismatch {
+                        requested: self.frame_transfer,
+                        supplied: crate::native_frame::NativeFrameKind::CpuBitmap,
+                    }
+                    .into());
+                }
+                if let Some(error) = crate::callback_lock(&self.frame_error).take() {
+                    return Err(crate::native_frame::ImportError::FrameCopy(error).into());
+                }
+                return Ok(None);
+            };
+            let Some(lease) = frame.pool_lease() else {
+                // The latest callback may have arrived before the host opted in.
+                // Drop it and let CEF's next paint populate the reusable pool.
+                return Ok(None);
+            };
+            if !lease.claim() {
+                return Ok(None);
+            }
+            let frame = WgpuTextureImporter::import_reusable_dx12_callback_frame(
+                frame,
+                ctx,
+                callback_copier.cache_flush_buffer(),
+            )?;
+            return Ok(Some(frame));
+        }
+        #[cfg(not(feature = "cef-runtime"))]
+        {
+            let _ = ctx;
+            Err(WeldError::PlatformUnsupported(
+                "reusable frames require the cef-runtime feature",
+            ))
+        }
     }
 
     fn acquire_popup(
@@ -489,10 +712,56 @@ impl CefSurfaceProducer for WindowsCefProducer {
             };
             // CEF reports popup geometry in DIP; hosts draw in physical pixels.
             let rect = self.metrics.lock().unwrap().rect_to_physical(rect);
+            if self.frame_transfer == crate::FrameTransfer::CpuOnly {
+                let Some(bitmap) = self.cpu_popup_slot.lock().unwrap().take() else {
+                    return Ok(None);
+                };
+                let texture = WgpuTextureImporter::import(NativeFrame::CpuBitmap(bitmap), ctx)?;
+                return Ok(Some(crate::surface::PopupSurface { texture, rect }));
+            }
             let Some(frame) = self.popup_slot.lock().unwrap().take() else {
+                if self.frame_transfer == crate::FrameTransfer::PreferGpu {
+                    match self.cpu_popup_slot.lock().unwrap().take() {
+                        Some(bitmap) => {
+                            crate::callback_lock(&self.popup_error).take();
+                            let texture =
+                                WgpuTextureImporter::import(NativeFrame::CpuBitmap(bitmap), ctx)?;
+                            return Ok(Some(crate::surface::PopupSurface { texture, rect }));
+                        },
+                        None => match crate::callback_lock(&self.popup_error).take() {
+                            Some(error) => {
+                                return Err(
+                                    crate::native_frame::ImportError::FrameCopy(error).into()
+                                );
+                            },
+                            None => return Ok(None),
+                        },
+                    }
+                }
+                if let Some(error) = crate::callback_lock(&self.popup_error).take() {
+                    return Err(crate::native_frame::ImportError::FrameCopy(error).into());
+                }
+                if self.frame_transfer == crate::FrameTransfer::GpuOnly
+                    && self.saw_cpu_frame.load(Ordering::Acquire)
+                {
+                    return Err(crate::native_frame::ImportError::InvalidFrame(
+                        "CEF produced a CPU frame for a GPU-only host",
+                    )
+                    .into());
+                }
                 return Ok(None);
             };
-            let texture = WgpuTextureImporter::import_owned_dx12_callback_frame(frame, ctx)?;
+            self.cpu_popup_slot.lock().unwrap().take();
+            let texture = WgpuTextureImporter::import_owned_dx12_callback_frame_with_scratch(
+                frame,
+                ctx,
+                self.callback_copier
+                    .as_ref()
+                    .ok_or(WeldError::PlatformUnsupported(
+                        "DX12 frame arrived without an enabled DX12 copier",
+                    ))?
+                    .cache_flush_buffer(),
+            )?;
             return Ok(Some(crate::surface::PopupSurface { texture, rect }));
         }
         #[cfg(not(feature = "cef-runtime"))]

@@ -33,8 +33,9 @@ use winit::{
 
 use welding::{
     CefRuntime, CefRuntimeConfig, CefSandboxMode, CefSurfaceConfig, CefSurfaceEvent,
-    CefSurfaceProducer, EventModifiers, FocusDirection, HostWgpuContext, ImportedTexture, KeyEvent,
-    KeyEventKind, MouseAction, MouseButton, MouseEvent, PopupSurface, WebRequestId,
+    CefSurfaceProducer, EventModifiers, FocusDirection, FrameTransfer, HostWgpuContext,
+    ImportedTexture, KeyEvent, KeyEventKind, MouseAction, MouseButton, MouseEvent, PopupSurface,
+    ReusableImportedTexture, WebRequestId,
     windows_cef::{WindowsCefConfig, WindowsCefProducer},
 };
 
@@ -54,6 +55,8 @@ struct DemoApp {
     started_at: Instant,
     timeout: Option<Duration>,
     fixture_result: Option<bool>,
+    reuse_fixture_result: Option<bool>,
+    strict_error_result: Option<bool>,
 }
 
 struct DemoState {
@@ -69,7 +72,13 @@ struct DemoState {
     pipeline: wgpu::RenderPipeline,
     bg_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
-    frame: Option<ImportedTexture>,
+    frame: Option<ReusableImportedTexture>,
+    cpu_frame: Option<ImportedTexture>,
+    frame_transfer: FrameTransfer,
+    held_reusable_frames: Vec<ReusableImportedTexture>,
+    reuse_resize_requested: bool,
+    reuse_resize_seen: Option<PhysicalSize<u32>>,
+    reuse_fixture_released: bool,
     /// Cached popup widget surface, held across frames because CEF only
     /// repaints it on change and dropped when `popup_rect` goes to `None`.
     popup: Option<PopupSurface>,
@@ -96,6 +105,8 @@ impl DemoApp {
             started_at: Instant::now(),
             timeout: exit_after_seconds(),
             fixture_result: None,
+            reuse_fixture_result: None,
+            strict_error_result: None,
         }
     }
 }
@@ -176,7 +187,8 @@ impl ApplicationHandler for DemoApp {
         // how the HiDPI path gets exercised on a 1x screen.
         let scale = forced_scale().unwrap_or_else(|| window.scale_factor());
         let initial_url = initial_url();
-        let producer = WindowsCefProducer::new(
+        let frame_transfer = frame_transfer();
+        let producer = WindowsCefProducer::new_with_transfer(
             &cef_runtime,
             WindowsCefConfig {
                 surface: CefSurfaceConfig {
@@ -204,6 +216,7 @@ impl ApplicationHandler for DemoApp {
                 },
             },
             &host_ctx,
+            frame_transfer,
         )
         .expect("failed to create CEF browser surface");
 
@@ -220,6 +233,12 @@ impl ApplicationHandler for DemoApp {
             bg_layout,
             sampler,
             frame: None,
+            cpu_frame: None,
+            frame_transfer,
+            held_reusable_frames: Vec::new(),
+            reuse_resize_requested: false,
+            reuse_resize_seen: None,
+            reuse_fixture_released: false,
             popup: None,
             frames_drawn: 0,
             cookies_requested: false,
@@ -279,6 +298,13 @@ impl ApplicationHandler for DemoApp {
                 s.surface.configure(&s.host_ctx.device, &s.surface_config);
                 if let Err(err) = s.producer.resize(size) {
                     eprintln!("weld demo: resize failed: {err}");
+                }
+                if reuse_fixture_enabled() && s.reuse_resize_requested {
+                    s.reuse_resize_seen = Some(size);
+                    eprintln!(
+                        "REUSE FIXTURE: resize reached {}x{}",
+                        size.width, size.height
+                    );
                 }
             },
 
@@ -412,22 +438,161 @@ impl ApplicationHandler for DemoApp {
             },
 
             WindowEvent::RedrawRequested => {
-                match s.producer.acquire_frame(&s.host_ctx) {
-                    Ok(Some(new_frame)) => {
-                        s.frames_imported += 1;
-                        eprintln!(
-                            "weld demo: imported frame #{} ({}x{} {:?})",
-                            s.frames_imported,
-                            new_frame.size.width,
-                            new_frame.size.height,
-                            new_frame.format
-                        );
-                        s.frame = Some(new_frame);
-                    },
-                    Ok(None) => {},
-                    Err(err) => {
-                        eprintln!("weld demo: acquire_frame failed: {err}");
-                    },
+                if s.frame_transfer == FrameTransfer::CpuOnly {
+                    match s.producer.acquire_frame(&s.host_ctx) {
+                        Ok(Some(frame)) => {
+                            s.frames_imported += 1;
+                            eprintln!(
+                                "weld demo: imported CPU-policy frame #{} ({}x{} {:?})",
+                                s.frames_imported,
+                                frame.size.width,
+                                frame.size.height,
+                                frame.format
+                            );
+                            s.cpu_frame = Some(frame);
+                        },
+                        Ok(None) => {},
+                        Err(err) => eprintln!("weld demo: acquire_frame failed: {err}"),
+                    }
+                } else {
+                    match s.producer.acquire_reusable_frame(&s.host_ctx) {
+                        Ok(Some(new_frame)) => {
+                            s.frames_imported += 1;
+                            if reuse_fixture_enabled() {
+                                if !s.reuse_fixture_released {
+                                    s.held_reusable_frames.push(new_frame);
+                                    eprintln!(
+                                        "REUSE FIXTURE: holding slot {}/3",
+                                        s.held_reusable_frames.len()
+                                    );
+                                } else if let Some(expected) = s.reuse_resize_seen {
+                                    if new_frame.size.width == expected.width
+                                        && new_frame.size.height == expected.height
+                                    {
+                                        eprintln!(
+                                            "REUSE FIXTURE PASS: three held aliases caused backpressure; resized {}x{} frame recovered",
+                                            new_frame.size.width, new_frame.size.height
+                                        );
+                                        self.reuse_fixture_result = Some(true);
+                                        s.frame = Some(new_frame);
+                                    } else {
+                                        eprintln!(
+                                            "REUSE FIXTURE: waiting for resized frame, got {}x{} expected {}x{}",
+                                            new_frame.size.width,
+                                            new_frame.size.height,
+                                            expected.width,
+                                            expected.height
+                                        );
+                                        if let Err(err) = new_frame.release_after_submit() {
+                                            eprintln!(
+                                                "REUSE FIXTURE: stale-size release failed: {err}"
+                                            );
+                                        }
+                                    }
+                                } else if let Err(err) = new_frame.release_after_submit() {
+                                    eprintln!(
+                                        "REUSE FIXTURE: unexpected frame release failed: {err}"
+                                    );
+                                }
+                            } else {
+                                eprintln!(
+                                    "weld demo: imported reusable frame #{} ({}x{} {:?})",
+                                    s.frames_imported,
+                                    new_frame.size.width,
+                                    new_frame.size.height,
+                                    new_frame.format
+                                );
+                                if let Some(previous) = s.frame.take() {
+                                    if let Err(err) = previous.release_after_submit() {
+                                        eprintln!(
+                                            "weld demo: reusable frame release failed: {err}"
+                                        );
+                                    }
+                                }
+                                s.frame = Some(new_frame);
+                            }
+                        },
+                        Ok(None) => {},
+                        Err(welding::WeldError::Import(
+                            welding::native_frame::ImportError::TransferMismatch {
+                                supplied: welding::native_frame::NativeFrameKind::CpuBitmap,
+                                ..
+                            },
+                        )) if s.frame_transfer == FrameTransfer::PreferGpu => {
+                            match s.producer.acquire_frame(&s.host_ctx) {
+                                Ok(Some(frame)) => {
+                                    s.frames_imported += 1;
+                                    eprintln!(
+                                        "weld demo: imported CPU fallback frame #{} ({}x{} {:?})",
+                                        s.frames_imported,
+                                        frame.size.width,
+                                        frame.size.height,
+                                        frame.format
+                                    );
+                                    s.cpu_frame = Some(frame);
+                                },
+                                Ok(None) => {},
+                                Err(err) => {
+                                    eprintln!("weld demo: CPU fallback import failed: {err}")
+                                },
+                            }
+                        },
+                        Err(err) => {
+                            if expect_gpu_frame_error() {
+                                let matched = matches!(
+                                    &err,
+                                    welding::WeldError::Import(
+                                        welding::native_frame::ImportError::FrameCopy(message)
+                                    ) if message.contains("test-injected D3D11 copy failure")
+                                );
+                                if matched {
+                                    eprintln!(
+                                        "GPU-ONLY ERROR PASS: injected D3D11 copy failure surfaced as typed FrameCopy"
+                                    );
+                                } else {
+                                    eprintln!(
+                                        "GPU-ONLY ERROR FAIL: expected injected FrameCopy, received {err}"
+                                    );
+                                }
+                                self.strict_error_result = Some(matched);
+                                s.closing = true;
+                                let _ = s.producer.close();
+                            } else {
+                                eprintln!("weld demo: acquire_reusable_frame failed: {err}");
+                            }
+                        },
+                    }
+                }
+
+                if reuse_fixture_enabled()
+                    && !s.reuse_resize_requested
+                    && s.held_reusable_frames.len() == 3
+                    && s.producer.reusable_backpressure_count() > 0
+                {
+                    let current = s.window.inner_size();
+                    let requested = PhysicalSize::new(current.width + 80, current.height + 40);
+                    s.reuse_resize_requested = true;
+                    eprintln!(
+                        "REUSE FIXTURE: three leases held; backpressure count {}; requesting {}x{} resize",
+                        s.producer.reusable_backpressure_count(),
+                        requested.width,
+                        requested.height
+                    );
+                    let _ = s.window.request_inner_size(requested);
+                }
+                if reuse_fixture_enabled()
+                    && !s.reuse_fixture_released
+                    && s.held_reusable_frames.len() == 3
+                    && s.producer.reusable_backpressure_count() > 0
+                    && s.reuse_resize_seen.is_some()
+                {
+                    for held in s.held_reusable_frames.drain(..) {
+                        if let Err(err) = held.release_after_submit() {
+                            eprintln!("REUSE FIXTURE: held-frame release failed: {err}");
+                        }
+                    }
+                    s.reuse_fixture_released = true;
+                    eprintln!("REUSE FIXTURE: released held aliases after resize");
                 }
 
                 if s.focus_pending && !s.focus_attempted && s.frames_imported > 0 {
@@ -664,7 +829,11 @@ impl ApplicationHandler for DemoApp {
                             ],
                         })
                 };
-                let bg = s.frame.as_ref().map(|f| make_bg(&f.view));
+                let bg = s
+                    .frame
+                    .as_ref()
+                    .map(|f| make_bg(&f.view))
+                    .or_else(|| s.cpu_frame.as_ref().map(|f| make_bg(&f.view)));
                 let popup_bg = s.popup.as_ref().map(|p| make_bg(&p.texture.view));
 
                 {
@@ -728,14 +897,17 @@ impl ApplicationHandler for DemoApp {
                 } else {
                     s.frames_drawn
                 };
-                let frame_limit_reached = std::env::var("WELD_EXIT_AFTER_FRAMES")
-                    .ok()
-                    .and_then(|n| n.parse::<u32>().ok())
-                    .is_some_and(|n| frame_progress >= n);
+                let frame_limit_reached = !reuse_fixture_enabled()
+                    && std::env::var("WELD_EXIT_AFTER_FRAMES")
+                        .ok()
+                        .and_then(|n| n.parse::<u32>().ok())
+                        .is_some_and(|n| frame_progress >= n);
+                let reuse_fixture_passed =
+                    reuse_fixture_enabled() && self.reuse_fixture_result == Some(true);
                 let timeout_reached = self
                     .timeout
                     .is_some_and(|timeout| self.started_at.elapsed() >= timeout);
-                if !s.closing && (frame_limit_reached || timeout_reached) {
+                if !s.closing && (frame_limit_reached || timeout_reached || reuse_fixture_passed) {
                     if timeout_reached {
                         eprintln!("weld demo: exit after configured timeout");
                     } else {
@@ -783,14 +955,25 @@ impl ApplicationHandler for DemoApp {
 
 #[allow(dead_code)]
 pub(crate) fn run_direct() -> i32 {
-    // MUST be first: CEF re-invokes this binary for renderer/GPU/utility subprocesses.
+    // The direct executable cannot supply CEF's Windows sandbox context. Keep
+    // the trusted-content path available only through an explicit opt-in.
     let cef_path = std::env::var("CEF_PATH")
         .expect("CEF_PATH must point to the CEF binary distribution (contains libcef.dll)");
+    if std::env::var("WELD_SANDBOX").as_deref() != Ok("unsandboxed") {
+        eprintln!(
+            "weld: Windows CEF is sandboxed by default; run the bootstrap bundle. \
+             Set WELD_SANDBOX=unsandboxed only for trusted content."
+        );
+        return 114;
+    }
     let sandbox = CefSandboxMode::UnsandboxedTrustedContent;
-    if let Some(code) = CefRuntime::execute_process_from(cef_path.as_ref(), sandbox)
-        .expect("weld: CEF subprocess probe failed — is CEF_PATH set correctly?")
-    {
-        return code;
+    match CefRuntime::execute_process_from(cef_path.as_ref(), sandbox) {
+        Ok(Some(code)) => return code,
+        Ok(None) => {},
+        Err(error) => {
+            eprintln!("weld: CEF subprocess probe failed: {error}");
+            return 115;
+        },
     }
 
     let runtime_config = runtime_config(&cef_path, sandbox);
@@ -878,6 +1061,17 @@ fn run_browser(runtime: CefRuntime) -> i32 {
     let _ = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info"))
         .try_init();
 
+    if reuse_fixture_enabled() && frame_transfer() == FrameTransfer::CpuOnly {
+        eprintln!("REUSE FIXTURE FAIL: reusable Windows destination frames require GPU transfer");
+        return 1;
+    }
+    eprintln!(
+        "weld demo: transfer={:?}, forced D3D failure={}, expected GPU-only error={}",
+        frame_transfer(),
+        std::env::var_os("WELD_TEST_FORCE_D3D_COPY_FAILURE").is_some(),
+        expect_gpu_frame_error()
+    );
+
     let event_loop = EventLoop::new().expect("event loop creation failed");
     event_loop.set_control_flow(ControlFlow::Poll);
 
@@ -886,26 +1080,38 @@ fn run_browser(runtime: CefRuntime) -> i32 {
     if pixel_fixture_enabled() && app.fixture_result != Some(true) {
         return 1;
     }
+    if reuse_fixture_enabled() && app.reuse_fixture_result != Some(true) {
+        return 1;
+    }
+    if expect_gpu_frame_error() && app.strict_error_result != Some(true) {
+        return 1;
+    }
     0
 }
 
 fn report(state: &DemoState) -> bool {
-    let Some(frame) = state.frame.as_ref() else {
+    let Some((format, texture)) = state
+        .frame
+        .as_ref()
+        .map(|frame| (frame.format, &frame.texture))
+        .or_else(|| {
+            state
+                .cpu_frame
+                .as_ref()
+                .map(|frame| (frame.format, &frame.texture))
+        })
+    else {
         eprintln!("PIXEL FIXTURE FAIL: no frame was ever imported");
         return false;
     };
-    let Some(expected) = pixel_fixture_expected(frame.format) else {
+    let Some(expected) = pixel_fixture_expected(format) else {
         eprintln!(
             "PIXEL FIXTURE FAIL: unsupported texture format {:?}",
-            frame.format
+            format
         );
         return false;
     };
-    match probe::sample(
-        &state.host_ctx.device,
-        &state.host_ctx.queue,
-        &frame.texture,
-    ) {
+    match probe::sample(&state.host_ctx.device, &state.host_ctx.queue, texture) {
         Ok(readback) => {
             let matched = readback.matching_pixels(expected, PIXEL_TOLERANCE);
             let total = readback.total_pixels();
@@ -934,8 +1140,28 @@ fn pixel_fixture_enabled() -> bool {
     std::env::var_os("WELD_PIXEL_FIXTURE").is_some()
 }
 
+fn reuse_fixture_enabled() -> bool {
+    std::env::var_os("WELD_REUSE_FIXTURE").is_some()
+}
+
+fn expect_gpu_frame_error() -> bool {
+    std::env::var_os("WELD_EXPECT_GPU_FRAME_ERROR").is_some()
+}
+
+fn frame_transfer() -> FrameTransfer {
+    match std::env::var("WELD_FRAME_TRANSFER").as_deref() {
+        Ok("gpu-only") => FrameTransfer::GpuOnly,
+        Ok("cpu-only") => FrameTransfer::CpuOnly,
+        Ok("prefer-gpu") | Err(std::env::VarError::NotPresent) => FrameTransfer::PreferGpu,
+        Ok(value) => {
+            panic!("WELD_FRAME_TRANSFER must be prefer-gpu, gpu-only, or cpu-only; got {value:?}")
+        },
+        Err(error) => panic!("WELD_FRAME_TRANSFER is not valid Unicode: {error}"),
+    }
+}
+
 fn initial_url() -> String {
-    if pixel_fixture_enabled() {
+    if pixel_fixture_enabled() || reuse_fixture_enabled() {
         PIXEL_FIXTURE_URL.into()
     } else {
         std::env::var("WELD_URL").unwrap_or_else(|_| "https://example.com".into())

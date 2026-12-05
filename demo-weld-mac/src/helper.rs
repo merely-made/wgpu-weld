@@ -34,12 +34,12 @@ fn main() {
     // the renderer has no handlers and script results never answer.
     let args = cef::args::Args::new();
     let sandbox = match std::env::var("WELD_SANDBOX").as_deref() {
-        Ok("sandboxed") => welding::CefSandboxMode::Sandboxed,
+        Ok("unsandboxed") => welding::CefSandboxMode::UnsandboxedTrustedContent,
+        Ok("sandboxed") | Err(std::env::VarError::NotPresent) => welding::CefSandboxMode::Sandboxed,
         Ok(value) => {
-            eprintln!("helper: WELD_SANDBOX must be 'sandboxed' or unset, got {value:?}");
+            eprintln!("helper: WELD_SANDBOX must be 'sandboxed' or 'unsandboxed', got {value:?}");
             std::process::exit(1);
         },
-        Err(std::env::VarError::NotPresent) => welding::CefSandboxMode::UnsandboxedTrustedContent,
         Err(error) => {
             eprintln!("helper: WELD_SANDBOX is not valid Unicode: {error}");
             std::process::exit(1);

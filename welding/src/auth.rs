@@ -45,16 +45,16 @@ struct Inner {
 
 impl AuthChallenges {
     pub(crate) fn set_enabled(&self, enabled: bool) {
-        self.inner.lock().unwrap().enabled = enabled;
+        crate::callback_lock(&self.inner).enabled = enabled;
     }
 
     pub(crate) fn is_enabled(&self) -> bool {
-        self.inner.lock().unwrap().enabled
+        crate::callback_lock(&self.inner).enabled
     }
 
     /// Allocate the id the host will answer with.
     pub(crate) fn next_id(&self) -> AuthId {
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = crate::callback_lock(&self.inner);
         inner.next_id = inner.next_id.wrapping_add(1);
         inner.next_id
     }
@@ -62,12 +62,14 @@ impl AuthChallenges {
     /// Hold a challenge until the host answers it.
     #[cfg(feature = "cef-runtime")]
     pub(crate) fn hold(&self, id: AuthId, callback: cef::AuthCallback) {
-        self.inner.lock().unwrap().pending.insert(id, callback);
+        crate::callback_lock(&self.inner)
+            .pending
+            .insert(id, callback);
     }
 
     #[cfg(feature = "cef-runtime")]
     pub(crate) fn take(&self, id: AuthId) -> Option<cef::AuthCallback> {
-        self.inner.lock().unwrap().pending.remove(&id)
+        crate::callback_lock(&self.inner).pending.remove(&id)
     }
 
     /// How many challenges are waiting on the host. A number that only grows
@@ -78,7 +80,7 @@ impl AuthChallenges {
     pub(crate) fn outstanding(&self) -> usize {
         #[cfg(feature = "cef-runtime")]
         {
-            return self.inner.lock().unwrap().pending.len();
+            return crate::callback_lock(&self.inner).pending.len();
         }
         #[cfg(not(feature = "cef-runtime"))]
         0

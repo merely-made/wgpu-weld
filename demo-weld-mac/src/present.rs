@@ -10,6 +10,7 @@
 
 use crate::{
     DemoState, PIXEL_TOLERANCE, pixel_fixture_enabled, pixel_fixture_expected, probe, receipt,
+    tear_fixture_enabled,
 };
 
 pub(crate) fn render(s: &mut DemoState) {
@@ -119,7 +120,51 @@ pub(crate) fn render(s: &mut DemoState) {
 /// Probe the last imported frame and print a verdict a log reader can trust.
 pub(crate) fn report(s: &mut DemoState) -> bool {
     let passed = match s.frame.as_ref() {
-        Some(frame) => match probe::sample(&s.host_ctx.device, &s.host_ctx.queue, &frame.texture) {
+        Some(frame) => match if tear_fixture_enabled() {
+            probe::sample_full(&s.host_ctx.device, &s.host_ctx.queue, &frame.texture)
+        } else {
+            probe::sample(&s.host_ctx.device, &s.host_ctx.queue, &frame.texture)
+        } {
+            Ok(rb) if tear_fixture_enabled() => {
+                let uniform = rb.uniform_within(8) && rb.uniform_expected_fill(8);
+                if uniform
+                    && s.frames_imported
+                        >= std::env::var("WELD_EXIT_AFTER_FRAMES")
+                            .ok()
+                            .and_then(|v| v.parse().ok())
+                            .unwrap_or(1)
+                    && s.tear_samples == s.frames_imported
+                    && s.tear_failures == 0
+                    && s.tear_color_changes > 0
+                {
+                    log::info!(
+                        "TEAR FIXTURE PASS: {} imported full frames uniform across {}x{} pixels; {} black/white transitions",
+                        s.tear_samples,
+                        frame.size.width,
+                        frame.size.height,
+                        s.tear_color_changes
+                    );
+                    receipt(format_args!(
+                        "tear-fixture: PASS {} full frames, {} transitions",
+                        s.tear_samples, s.tear_color_changes
+                    ));
+                    true
+                } else {
+                    log::error!(
+                        "TEAR FIXTURE FAIL: imported={}, sampled={}, failures={}, transitions={}, final uniform={uniform}, first pixels {:?}",
+                        s.frames_imported,
+                        s.tear_samples,
+                        s.tear_failures,
+                        s.tear_color_changes,
+                        rb.first_pixels
+                    );
+                    receipt(format_args!(
+                        "tear-fixture: FAIL imported={} sampled={} failures={} transitions={}",
+                        s.frames_imported, s.tear_samples, s.tear_failures, s.tear_color_changes
+                    ));
+                    false
+                }
+            },
             Ok(rb) if pixel_fixture_enabled() => {
                 let Some(expected) = pixel_fixture_expected(frame.format) else {
                     log::error!(

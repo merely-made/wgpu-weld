@@ -68,8 +68,14 @@ pub enum NativeFrame {
     MetalTextureRef(MetalTextureRef),
     /// Linux: native pixmap / DMABUF planes from accelerated OSR.
     DmaBufImage(DmaBufImage),
-    /// CPU bitmap from `OnPaint` (requires `feature = "cpu-paint-fallback"`).
-    #[cfg(feature = "cpu-paint-fallback")]
+    /// A host-device texture copied from a callback-scoped native resource.
+    /// The texture already belongs to the supplied `HostWgpuContext`.
+    HostImportedTexture {
+        frame: ImportedTexture,
+        device: wgpu::Device,
+    },
+    /// Owned CPU pixels from software painting or a producer-side driver copy.
+    #[cfg(any(feature = "cpu-paint-fallback", feature = "cef-runtime"))]
     CpuBitmap(CpuBitmap),
 }
 
@@ -79,7 +85,8 @@ pub enum NativeFrameKind {
     Dx12SharedTexture,
     MetalTextureRef,
     DmaBufImage,
-    #[cfg(feature = "cpu-paint-fallback")]
+    HostImportedTexture,
+    #[cfg(any(feature = "cpu-paint-fallback", feature = "cef-runtime"))]
     CpuBitmap,
 }
 
@@ -89,7 +96,8 @@ impl NativeFrame {
             NativeFrame::Dx12SharedTexture(_) => NativeFrameKind::Dx12SharedTexture,
             NativeFrame::MetalTextureRef(_) => NativeFrameKind::MetalTextureRef,
             NativeFrame::DmaBufImage(_) => NativeFrameKind::DmaBufImage,
-            #[cfg(feature = "cpu-paint-fallback")]
+            NativeFrame::HostImportedTexture { .. } => NativeFrameKind::HostImportedTexture,
+            #[cfg(any(feature = "cpu-paint-fallback", feature = "cef-runtime"))]
             NativeFrame::CpuBitmap(_) => NativeFrameKind::CpuBitmap,
         }
     }
@@ -99,7 +107,10 @@ impl NativeFrame {
             NativeFrame::Dx12SharedTexture(frame) => frame.size(),
             NativeFrame::MetalTextureRef(frame) => frame.size(),
             NativeFrame::DmaBufImage(frame) => frame.size(),
-            #[cfg(feature = "cpu-paint-fallback")]
+            NativeFrame::HostImportedTexture { frame, .. } => {
+                PhysicalSize::new(frame.size.width, frame.size.height)
+            },
+            #[cfg(any(feature = "cpu-paint-fallback", feature = "cef-runtime"))]
             NativeFrame::CpuBitmap(frame) => frame.size,
         }
     }
@@ -109,7 +120,8 @@ impl NativeFrame {
             NativeFrame::Dx12SharedTexture(frame) => frame.format(),
             NativeFrame::MetalTextureRef(frame) => frame.format(),
             NativeFrame::DmaBufImage(frame) => frame.format(),
-            #[cfg(feature = "cpu-paint-fallback")]
+            NativeFrame::HostImportedTexture { frame, .. } => frame.format,
+            #[cfg(any(feature = "cpu-paint-fallback", feature = "cef-runtime"))]
             NativeFrame::CpuBitmap(frame) => frame.format,
         }
     }
@@ -125,7 +137,8 @@ impl NativeFrame {
             NativeFrame::Dx12SharedTexture(frame) => frame.generation(),
             NativeFrame::MetalTextureRef(frame) => frame.generation(),
             NativeFrame::DmaBufImage(frame) => frame.generation(),
-            #[cfg(feature = "cpu-paint-fallback")]
+            NativeFrame::HostImportedTexture { frame, .. } => frame.generation,
+            #[cfg(any(feature = "cpu-paint-fallback", feature = "cef-runtime"))]
             NativeFrame::CpuBitmap(frame) => frame.generation,
         }
     }
@@ -142,6 +155,8 @@ pub struct Dx12SharedTexture {
     /// it to Graft's owned shared-resource wrapper.
     #[cfg(windows)]
     handle: std::os::windows::io::OwnedHandle,
+    #[cfg(windows)]
+    pool_lease: Option<std::sync::Arc<dx12::FramePoolLease>>,
     size: PhysicalSize<u32>,
     format: wgpu::TextureFormat,
     generation: u64,
@@ -190,6 +205,7 @@ impl Dx12SharedTexture {
 
         Ok(Self {
             handle,
+            pool_lease: None,
             size,
             format,
             generation,
@@ -239,6 +255,21 @@ impl Dx12SharedTexture {
 
     pub fn generation(&self) -> u64 {
         self.generation
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn set_pool_lease(&mut self, lease: std::sync::Arc<dx12::FramePoolLease>) {
+        self.pool_lease = Some(lease);
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn take_pool_lease(&mut self) -> Option<std::sync::Arc<dx12::FramePoolLease>> {
+        self.pool_lease.take()
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn pool_lease(&self) -> Option<&std::sync::Arc<dx12::FramePoolLease>> {
+        self.pool_lease.as_ref()
     }
 
     /// Relinquish this frame's owned handle to a RAII owner.
@@ -460,7 +491,7 @@ impl DmaBufImage {
     }
 }
 
-#[cfg(feature = "cpu-paint-fallback")]
+#[cfg(any(feature = "cpu-paint-fallback", feature = "cef-runtime"))]
 #[derive(Clone, Debug)]
 pub struct CpuBitmap {
     /// BGRA8 pixel data (matches CEF's OnPaint buffer format).
@@ -468,6 +499,38 @@ pub struct CpuBitmap {
     pub size: PhysicalSize<u32>,
     pub format: wgpu::TextureFormat,
     pub generation: u64,
+}
+
+#[cfg(feature = "cef-runtime")]
+impl CpuBitmap {
+    /// Copy CEF's callback-scoped, packed BGRA pixels while they are valid.
+    /// Safety: `buffer` must point to the complete image supplied by OnPaint.
+    pub(crate) unsafe fn from_cef_paint(
+        buffer: *const u8,
+        width: i32,
+        height: i32,
+        generation: u64,
+    ) -> Result<Self, ImportError> {
+        let bytes = usize::try_from(width)
+            .ok()
+            .and_then(|w| w.checked_mul(4))
+            .and_then(|row| row.checked_mul(usize::try_from(height).ok()?))
+            .filter(|&n| n > 0 && n <= isize::MAX as usize)
+            .ok_or(ImportError::InvalidFrame("invalid CEF bitmap dimensions"))?;
+        if buffer.is_null() {
+            return Err(ImportError::InvalidFrame("missing CEF bitmap data"));
+        }
+        let mut data = Vec::new();
+        data.try_reserve_exact(bytes)
+            .map_err(|_| ImportError::InvalidFrame("could not allocate CEF bitmap"))?;
+        data.extend_from_slice(unsafe { std::slice::from_raw_parts(buffer, bytes) });
+        Ok(Self {
+            data,
+            size: PhysicalSize::new(width as u32, height as u32),
+            format: wgpu::TextureFormat::Bgra8UnormSrgb,
+            generation,
+        })
+    }
 }
 
 /// Single-slot latest-frame mailbox used by the CEF render callback and host
@@ -522,6 +585,7 @@ impl HostWgpuContext {
 
 // ── Import result ─────────────────────────────────────────────────────────────
 
+#[derive(Debug)]
 pub struct ImportedTexture {
     pub texture: wgpu::Texture,
     pub view: wgpu::TextureView,
@@ -535,6 +599,19 @@ pub struct ImportedTexture {
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum ImportError {
+    #[error("frame transfer failed: {0}")]
+    FrameCopy(String),
+    #[error("host requested {requested:?} transfer, but received {supplied:?}")]
+    TransferMismatch {
+        requested: crate::FrameTransfer,
+        supplied: NativeFrameKind,
+    },
+    #[cfg(windows)]
+    #[error("D3D11 device was removed during callback copy: {0}")]
+    DeviceLost(String),
+    #[cfg(windows)]
+    #[error("reusable D3D11 destination pool is temporarily full")]
+    FramePoolBusy,
     #[error("backend mismatch: frame is {frame:?} but wgpu reports {wgpu:?}")]
     BackendMismatch {
         frame: NativeFrameKind,
@@ -570,6 +647,8 @@ pub use vulkan_dmabuf::build_dmabuf_capable_device;
 
 #[cfg(windows)]
 pub use dx12::D3d11CallbackFrameCopier;
+#[cfg(windows)]
+pub use dx12::ReusableImportedTexture;
 
 // ── Importer ─────────────────────────────────────────────────────────────────
 
@@ -584,6 +663,29 @@ pub struct WgpuTextureImporter;
 // looks needless to clippy but the idiom requires it.
 #[allow(clippy::needless_return)]
 impl WgpuTextureImporter {
+    /// Import an already-produced frame only if it used a permitted path.
+    /// To request a different kind of frame, select it on the producer before
+    /// acquisition; a bare GPU handle does not carry alternative CPU pixels.
+    pub fn import_with_transfer(
+        frame: NativeFrame,
+        ctx: &HostWgpuContext,
+        transfer: crate::FrameTransfer,
+    ) -> Result<ImportedTexture, ImportError> {
+        #[cfg(any(feature = "cpu-paint-fallback", feature = "cef-runtime"))]
+        let cpu = matches!(&frame, NativeFrame::CpuBitmap(_));
+        #[cfg(not(any(feature = "cpu-paint-fallback", feature = "cef-runtime")))]
+        let cpu = false;
+        if (cpu && transfer == crate::FrameTransfer::GpuOnly)
+            || (!cpu && transfer == crate::FrameTransfer::CpuOnly)
+        {
+            return Err(ImportError::TransferMismatch {
+                requested: transfer,
+                supplied: frame.kind(),
+            });
+        }
+        Self::import(frame, ctx)
+    }
+
     pub fn import(
         frame: NativeFrame,
         ctx: &HostWgpuContext,
@@ -592,7 +694,15 @@ impl WgpuTextureImporter {
             NativeFrame::Dx12SharedTexture(f) => Self::import_dx12(f, ctx),
             NativeFrame::MetalTextureRef(f) => Self::import_metal(f, ctx),
             NativeFrame::DmaBufImage(f) => Self::import_vulkan(f, ctx),
-            #[cfg(feature = "cpu-paint-fallback")]
+            NativeFrame::HostImportedTexture { frame, device } => {
+                if device != ctx.device {
+                    return Err(ImportError::InvalidFrame(
+                        "host-imported texture belongs to a different wgpu device",
+                    ));
+                }
+                Ok(frame)
+            },
+            #[cfg(any(feature = "cpu-paint-fallback", feature = "cef-runtime"))]
             NativeFrame::CpuBitmap(f) => Self::upload_cpu(f, ctx),
         }
     }
@@ -651,7 +761,7 @@ impl WgpuTextureImporter {
         }
     }
 
-    #[cfg(feature = "cpu-paint-fallback")]
+    #[cfg(any(feature = "cpu-paint-fallback", feature = "cef-runtime"))]
     fn upload_cpu(frame: CpuBitmap, ctx: &HostWgpuContext) -> Result<ImportedTexture, ImportError> {
         let size = wgpu::Extent3d {
             width: frame.size.width,
@@ -665,7 +775,9 @@ impl WgpuTextureImporter {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: frame.format,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_DST
+                | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
         });
         ctx.queue.write_texture(

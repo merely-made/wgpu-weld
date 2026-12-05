@@ -28,6 +28,10 @@ This is the canonical index for active documentation in this repository.
   mechanism including MSRV, CEF 154 Linux and Metal hardware parity, RADV
   native session-preflight acceptance, Wayland-native, auth, pen, the
   page-to-host bridge, printing, and the unimplemented host surfaces.
+- [CEF 156 delivery and safety plan](2026-12-04_cef156_delivery_plan.md):
+  bounded registry dependencies, wgpu 30 unification, reusable fenced
+  Windows frames, sandbox defaults, callback safety, cross-platform tearing,
+  newcomer setup, and native CEF 156 qualification.
 
 ## Archive
 

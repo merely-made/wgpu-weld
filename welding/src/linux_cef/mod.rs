@@ -9,11 +9,8 @@
 //!
 //! # DMABUF fd lifetime
 //!
-//! Each plane fd in `AcceleratedPaintInfo` is callback-scoped. The
-//! `on_accelerated_paint` callback calls `dup(2)` on every fd before storing
-//! the planes in [`DmaBufImage`](crate::native_frame::DmaBufImage). The Vulkan
-//! importer takes ownership of the duped fds on success; otherwise the image's
-//! owned descriptor buffer table closes them.
+//! A CEF image belongs to Chromium's pool. The callback snapshots the pixels
+//! before returning. Holding a duplicate descriptor alone cannot prevent reuse.
 
 use std::sync::{Arc, Mutex};
 
@@ -21,9 +18,7 @@ use dpi::PhysicalSize;
 
 use crate::{
     error::WeldError,
-    native_frame::{
-        HostWgpuContext, ImportedTexture, NativeFrame, PendingFrameSlot, WgpuTextureImporter,
-    },
+    native_frame::{HostWgpuContext, ImportError, ImportedTexture, NativeFrame},
     runtime::CefRuntime,
     surface::{
         CefSurfaceConfig, CefSurfaceEvent, CefSurfaceMode, CefSurfaceProducer, FocusDirection,
@@ -44,13 +39,38 @@ pub struct LinuxCefConfig {
     pub surface: CefSurfaceConfig,
 }
 
+/// Linux frame transfer and device selection. On a multi-GPU machine name
+/// the DRM render node Chromium uses; the default selects a single available node.
+#[derive(Clone, Debug, Default)]
+pub struct LinuxFrameOptions {
+    pub transfer: crate::FrameTransfer,
+    pub render_node: Option<std::path::PathBuf>,
+}
+
+#[cfg(feature = "cef-runtime")]
+mod snapshot;
+
+#[derive(Default)]
+struct LinuxFrameSlot {
+    generation: u64,
+    latest: Option<Result<NativeFrame, ImportError>>,
+}
+
+impl LinuxFrameSlot {
+    fn take(&mut self) -> Result<Option<NativeFrame>, WeldError> {
+        Ok(self.latest.take().transpose()?)
+    }
+}
+
 // ── Shared callback state ─────────────────────────────────────────────────────
 
 #[cfg(feature = "cef-runtime")]
 #[derive(Clone)]
 struct WeldRenderHandlerInner {
-    frame_slot: Arc<Mutex<PendingFrameSlot>>,
-    popup_slot: Arc<Mutex<PendingFrameSlot>>,
+    copier: Arc<Mutex<snapshot::Copier>>,
+    transfer: crate::FrameTransfer,
+    frame_slot: Arc<Mutex<LinuxFrameSlot>>,
+    popup_slot: Arc<Mutex<LinuxFrameSlot>>,
     popup: Arc<crate::popup::PopupState>,
     cursor: Arc<crate::cursor::LatestCursor>,
     ime: Arc<crate::ime::LatestComposition>,
@@ -69,14 +89,18 @@ mod cef_backed;
 // ── Producer struct ───────────────────────────────────────────────────────────
 
 pub struct LinuxCefProducer {
+    #[cfg(feature = "cef-runtime")]
+    shared_texture: bool,
+    #[cfg(feature = "cef-runtime")]
+    copier: Arc<Mutex<snapshot::Copier>>,
     browser_id: i32,
     #[cfg(feature = "cef-runtime")]
     browser: cef::Browser,
     #[cfg(feature = "cef-runtime")]
     metrics: Arc<Mutex<crate::view::ViewMetrics>>,
-    frame_slot: Arc<Mutex<PendingFrameSlot>>,
+    frame_slot: Arc<Mutex<LinuxFrameSlot>>,
     #[cfg(feature = "cef-runtime")]
-    popup_slot: Arc<Mutex<PendingFrameSlot>>,
+    popup_slot: Arc<Mutex<LinuxFrameSlot>>,
     #[cfg(feature = "cef-runtime")]
     popup: Arc<crate::popup::PopupState>,
     #[cfg(feature = "cef-runtime")]
@@ -113,17 +137,26 @@ pub struct LinuxCefProducer {
 #[allow(clippy::needless_return)]
 impl LinuxCefProducer {
     pub fn new(_runtime: &CefRuntime, config: LinuxCefConfig) -> Result<Self, WeldError> {
+        Self::new_with_frame_options(_runtime, config, LinuxFrameOptions::default())
+    }
+
+    pub fn new_with_frame_options(
+        _runtime: &CefRuntime,
+        config: LinuxCefConfig,
+        options: LinuxFrameOptions,
+    ) -> Result<Self, WeldError> {
         #[cfg(feature = "cef-runtime")]
         {
+            let transfer = options.transfer;
             let initial_size = config.surface.initial_size;
-            let frame_slot = Arc::new(Mutex::new(PendingFrameSlot::default()));
+            let frame_slot = Arc::new(Mutex::new(LinuxFrameSlot::default()));
             let events = Arc::new(WebEventQueue::default());
             let metrics = Arc::new(Mutex::new(crate::view::ViewMetrics::new(
                 initial_size,
                 config.surface.scale_factor,
             )));
 
-            let popup_slot = Arc::new(Mutex::new(PendingFrameSlot::default()));
+            let popup_slot = Arc::new(Mutex::new(LinuxFrameSlot::default()));
             let popup = Arc::new(crate::popup::PopupState::default());
             let cursor = Arc::new(crate::cursor::LatestCursor::default());
             let ime = Arc::new(crate::ime::LatestComposition::default());
@@ -133,7 +166,12 @@ impl LinuxCefProducer {
             auth.set_enabled(config.surface.handle_auth_challenges);
             let scripts = Arc::new(crate::app::PendingScripts::new(events.clone()));
 
+            let copier = snapshot::Copier::new(options)?;
+            let shared_texture = copier.uses_shared_texture();
+            let copier = Arc::new(Mutex::new(copier));
             let inner = WeldRenderHandlerInner {
+                transfer,
+                copier: copier.clone(),
                 frame_slot: frame_slot.clone(),
                 popup_slot: popup_slot.clone(),
                 popup: popup.clone(),
@@ -184,7 +222,7 @@ impl LinuxCefProducer {
 
             let window_info = cef::WindowInfo {
                 windowless_rendering_enabled: 1,
-                shared_texture_enabled: 1,
+                shared_texture_enabled: shared_texture.into(),
                 // external_begin_frame_enabled = 0 lets CEF drive paints
                 // itself at `windowless_frame_rate`. Setting it to 1 would
                 // require the host to call SendExternalBeginFrame on every
@@ -220,6 +258,8 @@ impl LinuxCefProducer {
 
             let browser_id = browser.identifier();
             return Ok(LinuxCefProducer {
+                shared_texture,
+                copier,
                 browser_id,
                 browser,
                 metrics,
@@ -244,7 +284,7 @@ impl LinuxCefProducer {
 
         #[cfg(not(feature = "cef-runtime"))]
         {
-            let _ = (_runtime, config);
+            let _ = (_runtime, config, options);
             Err(WeldError::SurfaceCreation(
                 "Linux CEF vtable wiring requires the `cef-runtime` feature".into(),
             ))
@@ -361,20 +401,35 @@ impl LinuxCefProducer {
 #[allow(unreachable_code, unused_variables, clippy::needless_return)]
 impl CefSurfaceProducer for LinuxCefProducer {
     fn surface_mode(&self) -> CefSurfaceMode {
+        #[cfg(feature = "cef-runtime")]
+        if !self.shared_texture { return CefSurfaceMode::CpuPaint; }
         CefSurfaceMode::AcceleratedPaint
     }
 
     fn acquire_native_frame(&mut self) -> Option<NativeFrame> {
-        self.frame_slot.lock().unwrap().take()
+        self.try_acquire_native_frame().ok().flatten()
+    }
+
+    fn try_acquire_native_frame(&mut self) -> Result<Option<NativeFrame>, WeldError> {
+        crate::callback_lock(&self.frame_slot).take()
     }
 
     fn acquire_frame(
         &mut self,
         ctx: &HostWgpuContext,
     ) -> Result<Option<ImportedTexture>, WeldError> {
-        match self.acquire_native_frame() {
+        match self.try_acquire_native_frame()? {
             None => Ok(None),
-            Some(f) => Ok(Some(WgpuTextureImporter::import(f, ctx)?)),
+            Some(f) => {
+                #[cfg(feature = "cef-runtime")]
+                {
+                    Ok(Some(crate::callback_lock(&self.copier).import(f, ctx)?))
+                }
+                #[cfg(not(feature = "cef-runtime"))]
+                {
+                    Ok(Some(crate::WgpuTextureImporter::import(f, ctx)?))
+                }
+            },
         }
     }
 
@@ -388,12 +443,12 @@ impl CefSurfaceProducer for LinuxCefProducer {
                 return Ok(None);
             };
             // CEF reports popup geometry in DIP; hosts draw in physical pixels.
-            let rect = self.metrics.lock().unwrap().rect_to_physical(rect);
-            let frame = self.popup_slot.lock().unwrap().take();
+            let rect = crate::callback_lock(&self.metrics).rect_to_physical(rect);
+            let frame = crate::callback_lock(&self.popup_slot).take()?;
             return match frame {
                 None => Ok(None),
                 Some(f) => Ok(Some(crate::surface::PopupSurface {
-                    texture: WgpuTextureImporter::import(f, ctx)?,
+                    texture: crate::callback_lock(&self.copier).import(f, ctx)?,
                     rect,
                 })),
             };
@@ -408,7 +463,7 @@ impl CefSurfaceProducer for LinuxCefProducer {
         #[cfg(feature = "cef-runtime")]
         {
             let rect = self.popup.rect_if_visible()?;
-            return Some(self.metrics.lock().unwrap().rect_to_physical(rect));
+            return Some(crate::callback_lock(&self.metrics).rect_to_physical(rect));
         }
         #[cfg(not(feature = "cef-runtime"))]
         {

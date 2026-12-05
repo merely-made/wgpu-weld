@@ -323,6 +323,13 @@ Each lands with its probe field and pin test.
 
 ## Decisions
 
+- **D2, host-selected frame transfer (2026-12-05), refines P4:** prefer a
+  GPU copy by default and permit a CPU copy if it fails. Hosts may also
+  require GPU or CPU exclusively, for views and popups. On Linux, an
+  unspecified DMA-BUF layout must go through the driver, not be replaced
+  with a guessed modifier. A GPU copy must complete while CEF still owns the
+  input. If neither allowed route works, return the transfer error.
+
 - **D1, Wayland-native stays open until a local-script pixel receipt passes
   (2026-11-01), settles P4's status:** Mark: "Open, needs a local receipt". The
   removed `radv-wayland` CI jobs' parity passes are historical; the
@@ -333,7 +340,11 @@ Each lands with its probe field and pin test.
 
 ## Findings
 
-- 2026-11-01: the implicit-modifier DMA-BUF block is closed on wgpu 30.
+- 2026-12-05: full-frame readback on two AMD GPUs overturned the earlier
+  center sample. Advertising wgpu DMA-BUF support says nothing about the
+  layout of an individual frame. A driver-mediated copy preserved it; raw
+  imports without layout information must be refused.
+- 2026-11-01 (superseded): the implicit-modifier DMA-BUF block appeared closed on wgpu 30.
   `native_frame/vulkan_dmabuf.rs:134` imports `DRM_FORMAT_MOD_INVALID` as
   `DRM_FORMAT_MOD_LINEAR` when the host device has the DMA-BUF feature; wgpu 28
   and 29 keep the typed refusal (`0b0dc5f`).

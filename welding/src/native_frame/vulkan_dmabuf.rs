@@ -17,6 +17,7 @@ use std::os::fd::{FromRawFd, OwnedFd, RawFd};
 const DRM_FORMAT_MOD_INVALID: u64 = 0x00ff_ffff_ffff_ffff;
 
 /// `DRM_FORMAT_MOD_LINEAR` from `drm_fourcc.h`: no tiling, row-major.
+#[cfg(test)]
 const DRM_FORMAT_MOD_LINEAR: u64 = 0;
 
 impl DmaBufImage {
@@ -90,19 +91,6 @@ pub fn build_dmabuf_capable_device(
     Ok((host.device, host.queue))
 }
 
-/// Can the host import a buffer whose modifier CEF left implicit?
-#[cfg(feature = "wgpu-30")]
-fn host_can_import_implicit_modifier(device: &wgpu::Device) -> bool {
-    device
-        .features()
-        .contains(wgpu::Features::VULKAN_EXTERNAL_MEMORY_DMA_BUF)
-}
-
-#[cfg(not(feature = "wgpu-30"))]
-fn host_can_import_implicit_modifier(_device: &wgpu::Device) -> bool {
-    false
-}
-
 /// The Linux half of [`WgpuTextureImporter::import`] for
 /// [`NativeFrame::DmaBufImage`] frames.
 pub(super) fn import_vulkan(
@@ -128,23 +116,14 @@ pub(super) fn import_vulkan(
     }
     validate_image_layout(frame.buffer_count(), frame.planes())?;
 
-    // CEF uses DRM_FORMAT_MOD_INVALID when it reports no explicit modifier.
-    // wgpu 30 exposes the capability needed for this deliberate linear
-    // fallback. Older rows keep the measured refusal instead of guessing.
-    let drm_modifier = if frame.modifier == DRM_FORMAT_MOD_INVALID {
-        if !host_can_import_implicit_modifier(&ctx.device) {
-            return Err(ImportError::VulkanImport(
-                "CEF supplied DRM_FORMAT_MOD_INVALID (implicit modifier). Importing it needs \
-                 VK_EXT_image_drm_format_modifier and \
-                 Features::VULKAN_EXTERNAL_MEMORY_DMA_BUF. This host device lacks that \
-                 capability, and wgpu 28/29 cannot register the resulting foreign image state."
-                    .into(),
-            ));
-        }
-        DRM_FORMAT_MOD_LINEAR
-    } else {
-        frame.modifier
-    };
+    // Explicit Vulkan import needs the *actual* layout. Support for the
+    // extension does not make an implicitly tiled allocation linear.
+    let drm_modifier = frame.modifier;
+    if drm_modifier == DRM_FORMAT_MOD_INVALID {
+        return Err(ImportError::InvalidFrame(
+            "implicit DMA-BUF layout cannot be passed to an explicit Vulkan import",
+        ));
+    }
 
     let frame_size = frame.size;
     let frame_format = frame.format;

@@ -11,15 +11,34 @@
 
 use super::*;
 
+#[path = "dx12_pool.rs"]
+mod dx12_pool;
+pub(crate) use dx12_pool::FramePoolLease;
+pub use dx12_pool::ReusableImportedTexture;
+use dx12_pool::{DestinationSlot, SharedReleaseFence};
+
 /// Copies callback-scoped CEF D3D11 textures into weld-owned shared textures
 /// before opening them on the host's D3D12 device.
 pub struct D3d11CallbackFrameCopier {
-    device: windows::Win32::Graphics::Direct3D11::ID3D11Device,
-    device1: windows::Win32::Graphics::Direct3D11::ID3D11Device1,
-    context: windows::Win32::Graphics::Direct3D11::ID3D11DeviceContext,
+    pub(super) device: windows::Win32::Graphics::Direct3D11::ID3D11Device,
+    pub(super) device1: windows::Win32::Graphics::Direct3D11::ID3D11Device1,
+    pub(super) context: windows::Win32::Graphics::Direct3D11::ID3D11DeviceContext,
+    pub(super) completion_query: windows::Win32::Graphics::Direct3D11::ID3D11Query,
+    pub(super) cache_flush_buffer: wgpu::Buffer,
+    pub(in crate::native_frame::dx12) shared_release_fence: std::sync::Arc<SharedReleaseFence>,
+    pub(in crate::native_frame::dx12) destination_pool: std::sync::Mutex<Vec<DestinationSlot>>,
+    pub(in crate::native_frame::dx12) fallback_staging:
+        std::sync::Mutex<Option<dx12_pool::CpuFallbackStaging>>,
+    pub(super) reusable_enabled: std::sync::atomic::AtomicBool,
+    pub(super) backpressure_count: std::sync::atomic::AtomicU64,
+    pub(super) copy_gate: std::sync::Mutex<()>,
 }
 
 impl D3d11CallbackFrameCopier {
+    pub(crate) fn cache_flush_buffer(&self) -> &wgpu::Buffer {
+        &self.cache_flush_buffer
+    }
+
     pub fn new(ctx: &HostWgpuContext) -> Result<Self, ImportError> {
         use windows::{
             Win32::{
@@ -30,9 +49,11 @@ impl D3d11CallbackFrameCopier {
                         D3D_FEATURE_LEVEL_11_1,
                     },
                     Direct3D11::{
-                        D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION, D3D11CreateDevice,
-                        ID3D11Device, ID3D11Device1, ID3D11DeviceContext,
+                        D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_QUERY_DESC, D3D11_QUERY_EVENT,
+                        D3D11_SDK_VERSION, D3D11CreateDevice, ID3D11Device, ID3D11Device1,
+                        ID3D11Device5, ID3D11DeviceContext, ID3D11Fence,
                     },
+                    Direct3D12::{D3D12_FENCE_FLAG_SHARED, ID3D12Fence},
                     Dxgi::{CreateDXGIFactory1, IDXGIAdapter, IDXGIFactory4},
                 },
             },
@@ -86,28 +107,125 @@ impl D3d11CallbackFrameCopier {
         let device1 = device
             .cast::<ID3D11Device1>()
             .map_err(|err| ImportError::Hal(format!("ID3D11Device1 cast failed: {err}")))?;
+        let device5 = device
+            .cast::<ID3D11Device5>()
+            .map_err(|err| ImportError::Hal(format!("ID3D11Device5 cast failed: {err}")))?;
+        let mut completion_query = None;
+        unsafe {
+            device
+                .CreateQuery(
+                    &D3D11_QUERY_DESC {
+                        Query: D3D11_QUERY_EVENT,
+                        MiscFlags: 0,
+                    },
+                    Some(&mut completion_query),
+                )
+                .map_err(|err| ImportError::Hal(format!("D3D11 CreateQuery failed: {err}")))?;
+        }
+        let completion_query = completion_query
+            .ok_or_else(|| ImportError::Hal("D3D11 CreateQuery returned null".into()))?;
+        let cache_flush_buffer = ctx.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("weld-cef-dx12-cache-flush"),
+            size: wgpu::COPY_BYTES_PER_ROW_ALIGNMENT as u64,
+            usage: wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let (native_device, native_queue) = unsafe {
+            let device = ctx.device.as_hal::<wgpu::wgc::api::Dx12>().ok_or(
+                ImportError::BackendMismatch {
+                    frame: NativeFrameKind::Dx12SharedTexture,
+                    wgpu: ctx.backend,
+                },
+            )?;
+            let queue =
+                ctx.queue
+                    .as_hal::<wgpu::wgc::api::Dx12>()
+                    .ok_or(ImportError::BackendMismatch {
+                        frame: NativeFrameKind::Dx12SharedTexture,
+                        wgpu: ctx.backend,
+                    })?;
+            (device.raw_device().clone(), queue.as_raw().clone())
+        };
+        let fence: ID3D12Fence =
+            unsafe { native_device.CreateFence(0, D3D12_FENCE_FLAG_SHARED) }
+                .map_err(|err| ImportError::Hal(format!("D3D12 CreateFence failed: {err}")))?;
+        let shared_handle = unsafe {
+            native_device.CreateSharedHandle(
+                &fence,
+                None,
+                windows::Win32::Foundation::GENERIC_ALL.0,
+                None,
+            )
+        }
+        .map_err(|err| ImportError::Hal(format!("D3D12 CreateSharedHandle failed: {err}")))?;
+        use std::os::windows::io::{AsRawHandle, FromRawHandle};
+        let shared_handle =
+            unsafe { std::os::windows::io::OwnedHandle::from_raw_handle(shared_handle.0) };
+        let mut d3d11_fence: Option<ID3D11Fence> = None;
+        unsafe {
+            device5
+                .OpenSharedFence::<ID3D11Fence>(
+                    windows::Win32::Foundation::HANDLE(shared_handle.as_raw_handle()),
+                    &mut d3d11_fence,
+                )
+                .map_err(|err| ImportError::Hal(format!("D3D11 OpenSharedFence failed: {err}")))?;
+        }
+        let d3d11_fence = d3d11_fence
+            .ok_or_else(|| ImportError::Hal("D3D11 OpenSharedFence returned null".into()))?;
 
         Ok(Self {
             device,
             device1,
             context,
+            completion_query,
+            cache_flush_buffer,
+            shared_release_fence: std::sync::Arc::new(SharedReleaseFence {
+                d3d12: fence,
+                d3d11: d3d11_fence,
+                queue: native_queue,
+                next_value: std::sync::atomic::AtomicU64::new(0),
+            }),
+            destination_pool: std::sync::Mutex::new(Vec::new()),
+            fallback_staging: std::sync::Mutex::new(None),
+            reusable_enabled: std::sync::atomic::AtomicBool::new(false),
+            backpressure_count: std::sync::atomic::AtomicU64::new(0),
+            copy_gate: std::sync::Mutex::new(()),
         })
     }
 
     fn copy_to_owned_shared_frame(
         &self,
         frame: Dx12SharedTexture,
-    ) -> Result<
-        (
-            Dx12SharedTexture,
-            windows::Win32::Graphics::Direct3D11::ID3D11Texture2D,
-        ),
-        ImportError,
-    > {
-        use std::os::windows::io::{AsRawHandle, FromRawHandle};
+    ) -> Result<Dx12SharedTexture, ImportError> {
+        use std::os::windows::io::AsRawHandle;
+        use windows::Win32::Foundation::HANDLE;
+
+        let size = frame.size;
+        let format = frame.format;
+        let generation = frame.generation;
+        let source_handle = frame.into_owned_handle()?;
+        self.copy_borrowed_to_owned_callback_frame(
+            HANDLE(source_handle.as_raw_handle()),
+            size,
+            format,
+            generation,
+        )
+    }
+
+    pub(crate) fn copy_borrowed_to_owned_callback_frame(
+        &self,
+        source_handle: windows::Win32::Foundation::HANDLE,
+        size: PhysicalSize<u32>,
+        format: wgpu::TextureFormat,
+        generation: u64,
+    ) -> Result<Dx12SharedTexture, ImportError> {
+        // The event query and immediate context are reused, but their command
+        // stream must remain serialized through source-copy completion.
+        let _copy_guard = crate::callback_lock(&self.copy_gate);
+        use std::os::windows::io::FromRawHandle;
         use windows::{
             Win32::{
-                Foundation::{GENERIC_ALL, HANDLE},
+                Foundation::GENERIC_ALL,
                 Graphics::{
                     Direct3D11::{
                         D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE,
@@ -120,13 +238,9 @@ impl D3d11CallbackFrameCopier {
             core::{Interface, PCWSTR},
         };
 
-        let size = frame.size;
-        let format = frame.format;
-        let generation = frame.generation;
-        let source_handle = frame.into_owned_handle()?;
         let source = unsafe {
             self.device1
-                .OpenSharedResource1::<ID3D11Texture2D>(HANDLE(source_handle.as_raw_handle()))
+                .OpenSharedResource1::<ID3D11Texture2D>(source_handle)
         }
         .map_err(|err| ImportError::D3d11OpenShared(err.to_string()))?;
         let mut desc = Default::default();
@@ -167,54 +281,55 @@ impl D3d11CallbackFrameCopier {
         };
         let target_handle =
             unsafe { std::os::windows::io::OwnedHandle::from_raw_handle(target_handle.0) };
-        Ok((
-            Dx12SharedTexture::from_owned_handle(target_handle, size, format, generation)?,
-            target,
-        ))
+        Ok(Dx12SharedTexture::from_owned_handle(
+            target_handle,
+            size,
+            format,
+            generation,
+        )?)
     }
 
     fn flush_and_wait_for_gpu(&self) -> Result<(), ImportError> {
-        use windows::Win32::Graphics::Direct3D11::{D3D11_QUERY_DESC, D3D11_QUERY_EVENT};
-
-        let mut query = None;
         unsafe {
-            self.device
-                .CreateQuery(
-                    &D3D11_QUERY_DESC {
-                        Query: D3D11_QUERY_EVENT,
-                        MiscFlags: 0,
-                    },
-                    Some(&mut query),
-                )
-                .map_err(|err| ImportError::Hal(format!("D3D11 CreateQuery failed: {err}")))?;
-        }
-        let query =
-            query.ok_or_else(|| ImportError::Hal("D3D11 CreateQuery returned null".into()))?;
-        unsafe {
-            self.context.End(&query);
+            self.context.End(&self.completion_query);
             self.context.Flush();
         }
 
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let mut reported_error = false;
+        let mut retry_delay = std::time::Duration::from_millis(1);
         loop {
             let mut data: u32 = 0;
             let result = unsafe {
                 self.context.GetData(
-                    &query,
+                    &self.completion_query,
                     Some(&mut data as *mut _ as *mut std::ffi::c_void),
                     std::mem::size_of::<u32>() as u32,
                     0,
                 )
             };
-            if result.is_ok() {
+            // GetData maps S_FALSE to Ok because it is a non-failing HRESULT;
+            // only the event query's nonzero BOOL proves completion.
+            if result.is_ok() && data != 0 {
                 return Ok(());
             }
-            if std::time::Instant::now() > deadline {
-                return Err(ImportError::Hal(
-                    "D3D11 GPU copy timed out after 2 seconds".into(),
-                ));
+            if let Err(error) = result {
+                if let Err(removed) = unsafe { self.device.GetDeviceRemovedReason() } {
+                    return Err(ImportError::DeviceLost(format!(
+                        "query failed ({error}); removal reason: {removed}"
+                    )));
+                }
+                // Returning from OnAcceleratedPaint would let CEF recycle the
+                // source while an unconfirmed copy may still read it. Keep the
+                // callback and source lease alive until the event is signaled.
+                if !reported_error {
+                    log::error!("D3D11 GPU copy completion query failed: {error}");
+                    reported_error = true;
+                }
+                std::thread::sleep(retry_delay);
+                retry_delay = (retry_delay * 2).min(std::time::Duration::from_millis(100));
+                continue;
             }
-            std::thread::yield_now();
+            std::thread::sleep(std::time::Duration::from_millis(1));
         }
     }
 }
@@ -231,8 +346,7 @@ impl WgpuTextureImporter {
         frame: Dx12SharedTexture,
         copier: &D3d11CallbackFrameCopier,
     ) -> Result<Dx12SharedTexture, ImportError> {
-        let (copied_frame, _d3d11_target) = copier.copy_to_owned_shared_frame(frame)?;
-        Ok(copied_frame)
+        copier.copy_to_owned_shared_frame(frame)
     }
 
     /// Import a callback-owned CEF frame and perform the cache-visible read
@@ -249,6 +363,85 @@ impl WgpuTextureImporter {
             usage: wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        Self::flush_import_cache(imported, ctx, &cache_flush_buffer)
+    }
+
+    /// Same import path using a caller-owned reusable 256-byte scratch buffer.
+    pub fn import_owned_dx12_callback_frame_with_scratch(
+        frame: Dx12SharedTexture,
+        ctx: &HostWgpuContext,
+        cache_flush_buffer: &wgpu::Buffer,
+    ) -> Result<ImportedTexture, ImportError> {
+        let imported = Self::import_dx12(frame, ctx)?;
+        Self::flush_import_cache(imported, ctx, cache_flush_buffer)
+    }
+
+    /// Import one pooled destination and retain its producer slot lease.
+    pub fn import_reusable_dx12_callback_frame(
+        frame: Dx12SharedTexture,
+        ctx: &HostWgpuContext,
+        cache_flush_buffer: &wgpu::Buffer,
+    ) -> Result<ReusableImportedTexture, ImportError> {
+        let mut frame = frame;
+        let lease = frame.take_pool_lease().ok_or(ImportError::InvalidFrame(
+            "frame has no reusable destination lease",
+        ))?;
+        let imported = match WgpuTextureImporter::import_dx12(frame, ctx) {
+            Ok(imported) => imported,
+            Err(error) => {
+                lease.cancel_claimed();
+                return Err(error);
+            },
+        };
+        if let Err(error) = lease.attach_alias_witness(&imported.texture) {
+            drop(imported);
+            lease.cancel_claimed();
+            return Err(error);
+        }
+        let imported = Self::flush_import_cache_async(imported, ctx, cache_flush_buffer);
+        Ok(ReusableImportedTexture::new(imported, lease))
+    }
+
+    fn flush_import_cache_async(
+        imported: ImportedTexture,
+        ctx: &HostWgpuContext,
+        cache_flush_buffer: &wgpu::Buffer,
+    ) -> ImportedTexture {
+        let mut encoder = ctx
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("weld-cef-dx12-cache-flush"),
+            });
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture: &imported.texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: cache_flush_buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT),
+                    rows_per_image: Some(1),
+                },
+            },
+            wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+        );
+        let _submission = ctx.queue.submit([encoder.finish()]);
+        imported
+    }
+
+    fn flush_import_cache(
+        imported: ImportedTexture,
+        ctx: &HostWgpuContext,
+        cache_flush_buffer: &wgpu::Buffer,
+    ) -> Result<ImportedTexture, ImportError> {
         let mut encoder = ctx
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -297,7 +490,7 @@ impl WgpuTextureImporter {
         copier: &D3d11CallbackFrameCopier,
     ) -> Result<ImportedTexture, ImportError> {
         let frame = Self::copy_dx12_callback_frame_to_owned(frame, copier)?;
-        Self::import_owned_dx12_callback_frame(frame, ctx)
+        Self::import_owned_dx12_callback_frame_with_scratch(frame, ctx, copier.cache_flush_buffer())
     }
 }
 

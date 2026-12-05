@@ -1,5 +1,40 @@
 # wgpu-weld
 
+## See a page
+
+From the repository root, use Rust with a native C/C++ toolchain, CMake and
+Ninja on your PATH. The first build downloads the matching CEF runtime.
+Sandboxing is the default. Windows uses the bootstrap bundle. On Linux,
+run as a normal user in a graphical session with Chromium sandbox support.
+
+For Linux CEF builds, install a C compiler, pkg-config, and development
+headers for GBM, EGL and GLES. For example, on Ubuntu these are
+`build-essential pkg-config libgbm-dev libegl-dev libgles-dev`.
+
+```powershell
+cargo run -p demo-weld-win --bin bundle-demo-weld-win -- target\bundle\demo-weld-win
+.\target\bundle\demo-weld-win\demo-weld-win.exe
+```
+
+```sh
+cargo run -p demo-weld-linux
+```
+
+macOS requires the bundled `.app` and helper executable:
+
+```sh
+cargo run -p demo-weld-mac --bin bundle-demo-weld-mac
+open target/bundle/demo-weld-mac.app
+```
+
+The demo opens `https://example.com` by default; set `WELD_URL` to another
+page. On all three platforms, set `WELD_FRAME_TRANSFER` to `gpu-only`,
+`cpu-only`, or `prefer-gpu` (the default). A strict mode reports failure
+instead of silently switching. `WELD_SANDBOX=unsandboxed` is an explicit
+opt-out for trusted content.
+The Windows direct executable only supports that opt-out; use the bundle for
+sandboxed Windows runs.
+
 First, a note:
 
 With the first release of this CEF webview embedder, I would like to quickly
@@ -22,9 +57,9 @@ The real advantage is being able to choose the right engine for your platform!
 same device, to make sharing textures easy. Controlling the embedding lib
 allows me to ensure that happens.
 
-The release notes and README both say "every desktop platform," which means
-every platform I could test. The current headed hardware workflow adds the
-previously missing NVIDIA/DX12 and native Wayland/RADV fixtures.
+Platform claims below are limited to named receipts. The private fleet gate is
+invoked with `python3 scripts/ci.py` on Windows, macOS, and Linux; headed GPU
+qualification remains tied to the host and device named in each receipt.
 
 ---
 
@@ -37,62 +72,65 @@ content inside its own pipeline. It is the CEF sibling of
 and [`wgpu-graft`](https://github.com/merely-made/wgpu-graft) (Servo, plus
 the shared `grafting` interop core).
 
-## Status (2026-09-04)
+## Status (2026-12-04)
 
-Prototype. `welding` 0.14.1 is published on crates.io (MPL-2.0). It refuses
-CEF 151's unsafe native DevTools window on
-every platform while preserving the supported CDP path. Version 0.14.0 made
-retained Metal frames move-only and added deterministic pixel fixtures whose
-mismatches fail the process. Per-platform detail, and the difference between
-"verified on that hardware" and "implemented but not yet run there", is in
+`welding` 0.15.0 is published on crates.io (MPL-2.0). It refuses CEF's unsafe
+native DevTools window on every platform while preserving the supported CDP
+path. Per-platform detail, and the difference between "verified on that
+hardware" and "implemented but not yet run there", is in
 [`welding/README.md`](welding/README.md).
 
-Main's lockfile resolves CEF 156 (`cef` and `cef-dll-sys`
-`156.7.0+156.0.31`) since 2026-11-25. The requirement is the lower bound
-`>=154.5.0`: `welding` builds from the same source against both (checked on
-macOS), and a consumer's own lockfile chooses. On 156 the library check, its tests, the Metal pixel fixture
-and the parity battery have run on one Intel Mac (macOS 15.8); Windows, Linux
-and Apple Silicon have not been built or run on 156. The published 0.15.0 was
+The candidate accepts `cef >=154.5.0, <157.0.0`. With CEF
+`156.7.0+156.0.31`, the sandboxed Windows demo rendered its test page and
+matched all 4,096 sampled pixels. The library tests also ran on an Intel Mac
+(macOS 15.8). These are distinct from the full-frame tearing checks.
+
+On Linux, a CEF 156 buffer with an unspecified layout is **not** necessarily
+linear. A center-only sample passed on AMD while the full 1280×800 image
+had 30,724 black pixels, 30,722 outside the expected marker. A callback-time
+GPU copy through the driver
+preserved the full page and passed a 90-frame alternating-color test on the
+same machine. The release candidate implements that copy and a CPU fallback;
+both strict modes passed the full-page check on AMD. Removing EGL forced the
+default onto CPU pixels, while GPU-only reported an error as requested.
+These are candidate results, not claims about 0.15.0.
+
+The published 0.15.0 was
 qualified on CEF 154 (`154.5.0+154.0.34`, Chromium `154.0.8037.98`) on Windows,
 with receipts in `docs/receipts/cef154_windows_20261007/`; older CEF 151
 hardware receipts below retain their original scope. The native
 DevTools-window refusal and sandbox policy remain unchanged.
 
-Main is preparing the breaking 0.15.0 line. Its first change makes owned native
-frame delivery a required cross-platform producer operation so neutral hosts
-can keep custody intact before choosing an importer.
-
-All three native wrappers now delegate to published `grafting` 0.6.0. Welding
+All three native wrappers delegate to registry `grafting` 0.6.2. Welding
 keeps CEF's callback
 lifetime, copy/retain, modifier fallback, and synchronization policy; Graft
 owns D3D12, Metal, and Vulkan resource registration with wgpu through owned,
 value-consuming frame APIs. After a resource is handed to Graft, hosts do not
-manually close its handle or file descriptor. The platform demos are required
-CI builds rather than optional examples.
+manually close its handle or file descriptor. Platform demo builds are part of
+the private fleet gate rather than optional examples.
 
 0.12.0 is the first release where accelerated GPU import works on every
 desktop platform reachable for testing. Linux had only ever worked on
 Intel/Mesa; AMD/RADV was refused until wgpu 30 supplied the extension that
-case needs. The trusted hardware workflow now exercises NVIDIA through the
-Windows DX12 path and RADV through a native Wayland window.
+case needs. NVIDIA/DX12 and AMD/RADV were exercised in separate, explicit
+native hardware runs; the private `scripts/ci.py` gate builds the platform demo
+and tests the library, but does not launch headed GPU or parity batteries.
 
 0.12.0 shipped against CEF 147. Releases from 0.12.1 use CEF 151; the 0.13.0
 lock resolves `cef` 151.8.0+151.3.24. That line also drops the last split in
-the dependency graph: `cef` carried its own
-`wgpu 29` for an importer `welding` never calls, so the demos resolved two
-wgpu majors at once. On 151 the whole workspace resolves a single row at 30.
+the dependency graph: CEF's optional importer brought an unused `wgpu 29`
+implementation into the graph. Weld now uses the CEF callback bindings without
+enabling that importer, and the workspace's default graph remains on wgpu 30.
 The library compiles unchanged on all three platforms. The historical
 verification tables name the CEF build each battery actually measured.
 
 A parity battery was run on all three platforms on 2026-08-12 (Windows 11,
 macOS 15.7 on an Intel iMac, macOS 26.5 on an Apple Silicon M4 iMac, Fedora
 on an AMD ThinkPad). Input, cursor, HiDPI, navigation, console, cookies,
-script results and command-line switches were verified on every one. The
-`headed parity battery` workflow now reruns those receipt-bearing cases on the
-NVIDIA, RADV, M4, and Intel Mac runners whenever the demo/runtime seams change,
-plus weekly. The CEF 151 DevTools-window regression, RADV crash-notification
-gap, and Intel native-menu popup difference are named skips on only the hosts
-where they are documented. Per-case logs are retained as workflow artifacts.
+script results and command-line switches were verified on every one. These
+results are historical hardware evidence, not checks run by `scripts/ci.py`.
+The CEF 151 DevTools-window regression, RADV crash-notification gap, and Intel
+native-menu popup difference remain host-specific historical caveats.
 
 The last three untested rows were then taken the same evening, and two of them
 turned out not to work. `set_visible` is verified on Windows and macOS, with
@@ -110,28 +148,26 @@ and libcef's generated entry point verifies it and returns early on NULL --
 silently, in a release build. Passing null does not fail, it just drops the
 call before any CEF code runs.
 
-- All three platform import lanes are hardware-verified: Windows (D3D11
+- All three platform import lanes have historical hardware verification:
+  Windows (D3D11
   copy, D3D12 shared handle via Graft, into wgpu), Linux (DMABUF via Graft's
   Vulkan external-memory import, Fedora 44 on Intel/Mesa and on AMD
   Renoir/RADV), macOS (IOSurface to Metal texture, then Graft, on both Intel
   and Apple Silicon).
-  Linux needs a DRM format modifier to import. Intel/Mesa supplies an explicit
-  one; AMD/RADV supplies `DRM_FORMAT_MOD_INVALID` instead, and importing that
-  needs `VK_EXT_image_drm_format_modifier`, which wgpu enables from 30 on. So
-  the `wgpu-30` row imports it as linear. CEF's DMABUF is a foreign image;
-  content-preserving queue acquisition and wgpu state registration require
-  the `wgpu-30` row and a device created through
-  `build_dmabuf_capable_device`. Rows 28 and 29 compile but refuse this runtime
-  path with a typed error.
+  Direct Vulkan import needs an explicit DRM layout and a host device
+  created with `build_dmabuf_capable_device`. Row 30 can register the
+  foreign image state; rows 28 and 29 compile but refuse this runtime path.
+  Even on row 30, do not treat CEF's unspecified layout as linear. See the
+  CEF 156 full-page result above.
 - The capability probe reports honestly as of the 2026-08-10 truth pass: a
   unit test pins every "Supported" claim to a real handler.
 - Popup widget surfaces (`<select>` dropdowns and similar) render via a
   separate `acquire_popup` surface: verified on Windows and on macOS 26
   (Apple Silicon). On macOS 15.7 (Intel) Chromium used a native menu and no
   popup was ever delivered, so the behaviour differs by macOS generation. On
-  Linux the dropdown opens and reports its geometry. The RADV parity job now
-  requires the `imported popup` receipt, making the first post-AMD-fix run the
-  current texture-import gate rather than another manual observation.
+  Linux the dropdown opens and reports its geometry. The documented RADV parity
+  procedure requires the `imported popup` receipt; this is a separate headed
+  hardware run, not part of the private build gate.
 - HiDPI is honoured (`scale_factor` plus a live `set_scale_factor`): sizes and
   coordinates stay physical, and CEF is told how many make one CSS pixel.
   Verified on all three by forcing a 2x scale on a 1x panel and having the page
@@ -162,9 +198,10 @@ call before any CEF code runs.
   `demo-weld-mac`); the macOS demo ships a CEF helper binary, an `.app`
   bundler, and unattended pixel-readback validation. All three take the same
   environment knobs and can script a click, a wheel scroll and a keypress, so
-  the input path is provable without a human at the keyboard. CI now downloads
-  the pinned CEF distribution and requires the matching demo to compile on
-  each hosted operating system.
+  the input path is provable without a human at the keyboard. The private fleet
+  gate runs `python3 scripts/ci.py` on Windows, macOS, and Linux. It verifies
+  dependency sources and wgpu-major rows, runs welding tests, and builds the
+  matching demo; headed parity and GPU receipts are separate runs.
 - Without the `cef-runtime` feature the library compiles with no CEF
   distribution; producer constructors return a pending-wiring error, and the
   capability probe reports the CEF-backed browser features as unsupported.
@@ -187,11 +224,11 @@ an existing CDP client drive an off-screen browser.
 For wgpu hosts that want an app-shipped Chromium lane. Three constraints
 govern every consumer (details in [`welding/README.md`](welding/README.md)):
 
-1. CEF re-executes the host binary for its subprocesses: call
+1. CEF re-executes the host binary for its subprocesses on Linux: call
    `CefRuntime::execute_process_from(..., sandbox)` first thing in `main()`
    and exit if it returns an exit code.
-2. Choose a sandbox policy explicitly and pass the same value to the process
-   entry point and `CefRuntimeConfig::new`. `CefSandboxMode::Sandboxed` uses
+2. Sandboxing is the default policy. Pass the same `CefSandboxMode::default()`
+   value to the process entry point and `CefRuntimeConfig::new`. `CefSandboxMode::Sandboxed` uses
    Chromium's sandbox on Linux and macOS; the macOS helper must enter through
   `CefRuntime::try_run_subprocess`. Windows sandboxing enters a client DLL
    through CEF's bootstrap executable and borrows its
@@ -212,26 +249,24 @@ features moves major with it.
 
 ```toml
 [dependencies]
-welding = "0.14.1"
+welding = "0.15.0"
 
 # or pin an older row:
-# welding = { version = "0.14.1", default-features = false, features = ["wgpu-29"] }
+# welding = { version = "0.15.0", default-features = false, features = ["wgpu-29"] }
 ```
 
 ```sh
 cargo check -p welding                          # no CEF needed
 cargo check -p welding --features cef-runtime   # real integration
 
-# Unsandboxed Windows development path and sandboxed Linux demo
-cargo run -p demo-weld-win
-cargo run -p demo-weld-linux
-
-# Sandboxed Windows bundle (CEF_PATH is needed while building)
+# Sandboxed Windows bundle and Linux demo
 cargo run -p demo-weld-win --bin bundle-demo-weld-win -- target/bundle/demo-weld-win
 target/bundle/demo-weld-win/demo-weld-win.exe
+cargo run -p demo-weld-linux
 
 # macOS needs the .app bundle
-cd demo-weld-mac && cargo run --bin bundle-demo-weld-mac && open ../target/bundle/demo-weld-mac.app
+cargo run -p demo-weld-mac --bin bundle-demo-weld-mac
+open target/bundle/demo-weld-mac.app
 ```
 
 ## License

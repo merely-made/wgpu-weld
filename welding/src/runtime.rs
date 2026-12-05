@@ -21,7 +21,7 @@ use crate::error::WeldError;
 /// ```no_run
 /// fn main() {
 ///     let cef_path = std::env::var("CEF_PATH").expect("CEF_PATH required");
-///     let sandbox = welding::CefSandboxMode::UnsandboxedTrustedContent;
+///     let sandbox = welding::CefSandboxMode::default();
 ///     if let Some(code) = welding::CefRuntime::execute_process_from(cef_path.as_ref(), sandbox)
 ///         .expect("failed to probe CEF subprocess role")
 ///     {
@@ -116,6 +116,12 @@ pub enum CefSandboxMode {
     /// the ordinary re-executed-binary entry point rejects this mode until a
     /// bootstrap context is supplied explicitly.
     Sandboxed,
+}
+
+impl Default for CefSandboxMode {
+    fn default() -> Self {
+        Self::Sandboxed
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

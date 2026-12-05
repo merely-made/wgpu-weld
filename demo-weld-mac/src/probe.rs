@@ -16,6 +16,7 @@
 /// `COPY_BYTES_PER_ROW_ALIGNMENT`, so no padded-row handling is needed.
 const SIDE: u32 = 64;
 
+#[derive(Clone)]
 pub struct Readback {
     pub non_zero_bytes: usize,
     pub total_bytes: usize,
@@ -44,6 +45,64 @@ impl Readback {
     pub fn total_pixels(&self) -> usize {
         self.pixels.len()
     }
+
+    pub fn uniform_within(&self, tolerance: u8) -> bool {
+        let Some(reference) = self.pixels.first() else {
+            return false;
+        };
+        self.pixels.iter().all(|pixel| {
+            pixel
+                .iter()
+                .zip(reference)
+                .all(|(a, b)| a.abs_diff(*b) <= tolerance)
+        })
+    }
+
+    pub fn uniform_expected_fill(&self, tolerance: u8) -> bool {
+        [
+            [0, 0, 0, 255],
+            [255, 255, 255, 255],
+        ]
+        .into_iter()
+        .any(|expected| {
+            self.pixels.iter().all(|pixel| {
+                pixel
+                    .iter()
+                    .zip(expected)
+                    .all(|(actual, wanted)| actual.abs_diff(wanted) <= tolerance)
+            })
+        })
+    }
+}
+
+#[cfg(test)]
+mod tear_tests {
+    use super::Readback;
+
+    #[test]
+    fn uniform_fill_passes_and_a_split_frame_is_rejected() {
+        let fill = Readback {
+            non_zero_bytes: 4,
+            total_bytes: 8,
+            first_pixels: vec![[0, 0, 0, 255]],
+            pixels: vec![[0, 0, 0, 255], [1, 1, 1, 255]],
+            origin: (0, 0),
+        };
+        assert!(fill.uniform_within(2));
+        assert!(fill.uniform_expected_fill(2));
+        let split = Readback {
+            pixels: vec![[0, 0, 0, 255], [255, 255, 255, 255]],
+            ..fill.clone()
+        };
+        assert!(!split.uniform_within(2));
+        assert!(!split.uniform_expected_fill(2));
+        let unrelated_uniform = Readback {
+            pixels: vec![[20, 30, 40, 255], [20, 30, 40, 255]],
+            ..fill
+        };
+        assert!(unrelated_uniform.uniform_within(2));
+        assert!(!unrelated_uniform.uniform_expected_fill(2));
+    }
 }
 
 pub fn sample(
@@ -51,27 +110,66 @@ pub fn sample(
     queue: &wgpu::Queue,
     texture: &wgpu::Texture,
 ) -> Result<Readback, String> {
-    let width = SIDE.min(texture.width());
-    let height = SIDE.min(texture.height());
+    sample_impl(device, queue, texture, false)
+}
+
+/// Read every pixel. Used only by the explicit tearing qualification, not the
+/// producer hot path.
+pub fn sample_full(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    texture: &wgpu::Texture,
+) -> Result<Readback, String> {
+    sample_impl(device, queue, texture, true)
+}
+
+fn sample_impl(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    texture: &wgpu::Texture,
+    full: bool,
+) -> Result<Readback, String> {
+    let width = if full {
+        texture.width()
+    } else {
+        SIDE.min(texture.width())
+    };
+    let height = if full {
+        texture.height()
+    } else {
+        SIDE.min(texture.height())
+    };
     if width == 0 || height == 0 {
         return Err("imported texture has a zero dimension".into());
     }
-    let origin = (
-        (texture.width() - width) / 2,
-        (texture.height() - height) / 2,
-    );
-    let bytes_per_row = SIDE * 4;
+    let origin = if full {
+        (0, 0)
+    } else {
+        (
+            (texture.width() - width) / 2,
+            (texture.height() - height) / 2,
+        )
+    };
+    let unpadded = width * 4;
+    let bytes_per_row =
+        unpadded.div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
     let size = (bytes_per_row * height) as u64;
-
     let buffer = device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("weld-probe-readback"),
+        label: Some(if full {
+            "weld-tear-readback"
+        } else {
+            "weld-probe-readback"
+        }),
         size,
         usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
         mapped_at_creation: false,
     });
-
     let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-        label: Some("weld-probe"),
+        label: Some(if full {
+            "weld-tear-probe"
+        } else {
+            "weld-probe"
+        }),
     });
     enc.copy_texture_to_buffer(
         wgpu::TexelCopyTextureInfo {
@@ -99,7 +197,6 @@ pub fn sample(
         },
     );
     let submission = queue.submit([enc.finish()]);
-
     let slice = buffer.slice(..);
     slice.map_async(wgpu::MapMode::Read, |_| {});
     device
@@ -108,22 +205,23 @@ pub fn sample(
             timeout: None,
         })
         .map_err(|err| format!("poll while mapping readback failed: {err}"))?;
-
-    let data = slice.get_mapped_range().expect("map range");
-    let pixels: Vec<[u8; 4]> = (0..height as usize)
-        .flat_map(|row| {
-            let start = row * bytes_per_row as usize;
-            data[start..start + width as usize * 4]
+    let data = slice
+        .get_mapped_range()
+        .map_err(|err| format!("map readback failed: {err}"))?;
+    let mut pixels = Vec::with_capacity((width * height) as usize);
+    for row in 0..height as usize {
+        let start = row * bytes_per_row as usize;
+        pixels.extend(
+            data[start..start + unpadded as usize]
                 .chunks_exact(4)
-                .map(|p| [p[0], p[1], p[2], p[3]])
-        })
-        .collect();
+                .map(|p| [p[0], p[1], p[2], p[3]]),
+        );
+    }
     let non_zero_bytes = pixels.iter().flatten().filter(|b| **b != 0).count();
     let first_pixels = pixels.iter().copied().take(4).collect();
     let total_bytes = pixels.len() * 4;
     drop(data);
     buffer.unmap();
-
     Ok(Readback {
         non_zero_bytes,
         total_bytes,

@@ -25,6 +25,9 @@
 //! frame, logs a verdict, and exits unsuccessfully on a mismatch. `WELD_URL`
 //! overrides the page outside fixture mode. `WELD_TIMEOUT_SECS` (default 60)
 //! reports and exits even if the frames never arrive.
+//! `WELD_TEAR_FIXTURE=1` uses an embedded full-window black/white animation;
+//! after the configured imported-frame sequence, the final frame is read in
+//! full and mixed-color pixels fail the tearing check.
 //!
 //! Note that N should be small. Accelerated OSR only paints on change, so a
 //! static page delivers one frame and then goes quiet; asking for 30 frames of
@@ -64,6 +67,10 @@ use crate::keys::keycode_to_vk;
 const PIXEL_FIXTURE_URL: &str = concat!(
     "data:text/html;base64,",
     "PHN0eWxlPmh0bWwsYm9keXttYXJnaW46MDt3aWR0aDoxMDAlO2hlaWdodDoxMDAlO2JhY2tncm91bmQ6IzFlOTBmZn1pe3Bvc2l0aW9uOmZpeGVkO3dpZHRoOjFweDtoZWlnaHQ6MXB4fTwvc3R5bGU+PGk+PC9pPjxzY3JpcHQ+bGV0IG49MDtzZXRJbnRlcnZhbCgoKT0+ZG9jdW1lbnQucXVlcnlTZWxlY3RvcignaScpLnN0eWxlLmJhY2tncm91bmQ9bisrJTI/JyMwMDAnOicjZmZmJywxNik8L3NjcmlwdD4="
+);
+const TEAR_FIXTURE_URL: &str = concat!(
+    "data:text/html;base64,",
+    "PCFkb2N0eXBlIGh0bWw+PHN0eWxlPmh0bWwsYm9keXttYXJnaW46MDt3aWR0aDoxMDAlO2hlaWdodDoxMDAlO292ZXJmbG93OmhpZGRlbjtiYWNrZ3JvdW5kOiMwMDB9PC9zdHlsZT48c2NyaXB0PmxldCBuPTA7ZnVuY3Rpb24gZigpe2RvY3VtZW50LmJvZHkuc3R5bGUuYmFja2dyb3VuZENvbG9yPShuKyslMik/IiNmZmZmZmYiOiIjMDAwMDAwIjtyZXF1ZXN0QW5pbWF0aW9uRnJhbWUoZil9cmVxdWVzdEFuaW1hdGlvbkZyYW1lKGYpPC9zY3JpcHQ+"
 );
 pub(crate) const PIXEL_TOLERANCE: u8 = 8;
 
@@ -110,6 +117,10 @@ struct DemoState {
     producer: MacosCefProducer,
     blit: blit::Blit,
     frame: Option<ImportedTexture>,
+    tear_samples: u32,
+    tear_failures: u32,
+    tear_color_changes: u32,
+    tear_last_color: Option<[u8; 4]>,
     /// Cached popup widget surface. Held across frames because CEF only
     /// repaints it on change, and dropped when `popup_rect` goes to `None`.
     popup: Option<PopupSurface>,
@@ -230,7 +241,22 @@ impl ApplicationHandler for DemoApp {
                 ..Default::default()
             },
         };
-        let profile = match MacosCefProducer::prepare_profile(&cef_runtime, &config) {
+        let frame_transfer = frame_transfer();
+        log::info!("selected frame transfer policy: {frame_transfer:?}");
+        log::info!(
+            "strict GPU error fixture enabled: {}",
+            expect_gpu_frame_error()
+        );
+        #[cfg(debug_assertions)]
+        if std::env::var_os("WELD_TEST_FORCE_MAC_GPU_SNAPSHOT_FAILURE").is_some() {
+            log::info!("debug test injection: Metal snapshot failure enabled");
+        }
+        let profile = match MacosCefProducer::prepare_profile_with_transfer(
+            &cef_runtime,
+            &config,
+            Some(&host_ctx),
+            frame_transfer,
+        ) {
             Ok(profile) => profile,
             Err(err) => {
                 log::error!("failed to prepare CEF profile: {err}");
@@ -456,6 +482,10 @@ impl DemoApp {
             producer,
             blit: pending.blit,
             frame: None,
+            tear_samples: 0,
+            tear_failures: 0,
+            tear_color_changes: 0,
+            tear_last_color: None,
             popup: None,
             frames_imported: 0,
             recover_url: pending.recover_url,
@@ -497,6 +527,40 @@ impl DemoApp {
         match s.producer.acquire_frame(&s.host_ctx) {
             Ok(Some(new_frame)) => {
                 s.frames_imported += 1;
+                if tear_fixture_enabled() {
+                    match probe::sample_full(
+                        &s.host_ctx.device,
+                        &s.host_ctx.queue,
+                        &new_frame.texture,
+                    ) {
+                        Ok(rb) => {
+                            s.tear_samples += 1;
+                            if !rb.uniform_within(8) || !rb.uniform_expected_fill(8) {
+                                s.tear_failures += 1;
+                                log::error!(
+                                    "TEAR FIXTURE FAIL: imported frame #{} contains mixed pixels; first pixels {:?}",
+                                    s.frames_imported,
+                                    rb.first_pixels
+                                );
+                            }
+                            if let Some(color) = rb.first_pixels.first().copied() {
+                                if s.tear_last_color.is_some_and(|last| {
+                                    last.iter().zip(color).any(|(a, b)| a.abs_diff(b) > 128)
+                                }) {
+                                    s.tear_color_changes += 1;
+                                }
+                                s.tear_last_color = Some(color);
+                            }
+                        },
+                        Err(error) => {
+                            s.tear_failures += 1;
+                            log::error!(
+                                "TEAR FIXTURE FAIL: could not read imported frame #{}: {error}",
+                                s.frames_imported
+                            );
+                        },
+                    }
+                }
                 log::info!(
                     "imported frame #{} ({}x{} {:?})",
                     s.frames_imported,
@@ -507,7 +571,28 @@ impl DemoApp {
                 s.frame = Some(new_frame);
             },
             Ok(None) => {},
-            Err(e) => log::error!("acquire_frame error: {e}"),
+            Err(error) if expect_gpu_frame_error() => {
+                let matched = matches!(
+                    &error,
+                    welding::WeldError::Import(
+                        welding::native_frame::ImportError::FrameCopy(message)
+                    ) if message.contains("test-injected Metal snapshot failure")
+                );
+                if matched {
+                    receipt(format_args!(
+                        "GPU-ONLY ERROR PASS: injected Metal snapshot failure surfaced as typed FrameCopy"
+                    ));
+                } else {
+                    receipt(format_args!(
+                        "GPU-ONLY ERROR FAIL: expected injected FrameCopy, received {error}"
+                    ));
+                }
+                self.fixture_result = Some(matched);
+                let _ = s.producer.close();
+                self.should_exit = true;
+                return;
+            },
+            Err(error) => log::error!("acquire_frame error: {error}"),
         }
 
         if s.focus_pending && !s.focus_attempted && s.frames_imported > 0 {
@@ -750,7 +835,12 @@ impl DemoApp {
     /// Report on whatever has been imported so far, for the timeout path.
     fn report_now(&mut self) {
         if let Some(s) = self.state.as_mut() {
-            self.fixture_result = Some(present::report(s));
+            if expect_gpu_frame_error() {
+                log::error!("GPU-ONLY ERROR FAIL: timed out before the expected typed frame error");
+                self.fixture_result = Some(false);
+            } else {
+                self.fixture_result = Some(present::report(s));
+            }
             let _ = s.producer.close();
         } else {
             log::error!("VALIDATION FAIL: browser state was never created");
@@ -792,9 +882,9 @@ fn main() {
     log::info!("framework directory: {}", frameworks.display());
 
     let sandbox = match std::env::var("WELD_SANDBOX").as_deref() {
-        Ok("sandboxed") => CefSandboxMode::Sandboxed,
-        Ok(value) => panic!("WELD_SANDBOX must be 'sandboxed' or unset, got {value:?}"),
-        Err(std::env::VarError::NotPresent) => CefSandboxMode::UnsandboxedTrustedContent,
+        Ok("unsandboxed") => CefSandboxMode::UnsandboxedTrustedContent,
+        Ok("sandboxed") | Err(std::env::VarError::NotPresent) => CefSandboxMode::Sandboxed,
+        Ok(value) => panic!("WELD_SANDBOX must be 'sandboxed' or 'unsandboxed', got {value:?}"),
         Err(error) => panic!("WELD_SANDBOX is not valid Unicode: {error}"),
     };
     let mut config = CefRuntimeConfig::new(&frameworks, sandbox);
@@ -884,7 +974,10 @@ fn main() {
         if app.should_exit {
             break;
         }
-        if (exit_after_frames.is_some() || scripted_armed || timeout_explicit)
+        if (exit_after_frames.is_some()
+            || scripted_armed
+            || timeout_explicit
+            || expect_gpu_frame_error())
             && started.elapsed() >= timeout
         {
             log::warn!("timed out after {}s", timeout.as_secs());
@@ -892,7 +985,9 @@ fn main() {
             break;
         }
     }
-    if pixel_fixture_enabled() && app.fixture_result != Some(true) {
+    if (pixel_fixture_enabled() || tear_fixture_enabled() || expect_gpu_frame_error())
+        && app.fixture_result != Some(true)
+    {
         std::process::exit(1);
     }
 }
@@ -901,7 +996,30 @@ pub(crate) fn pixel_fixture_enabled() -> bool {
     std::env::var_os("WELD_PIXEL_FIXTURE").is_some()
 }
 
+fn frame_transfer() -> welding::FrameTransfer {
+    match std::env::var("WELD_FRAME_TRANSFER").as_deref() {
+        Ok("gpu-only") => welding::FrameTransfer::GpuOnly,
+        Ok("cpu-only") => welding::FrameTransfer::CpuOnly,
+        Ok("prefer-gpu") | Err(std::env::VarError::NotPresent) => welding::FrameTransfer::PreferGpu,
+        Ok(value) => {
+            panic!("WELD_FRAME_TRANSFER must be prefer-gpu, gpu-only, or cpu-only; got {value:?}")
+        },
+        Err(error) => panic!("WELD_FRAME_TRANSFER is not valid Unicode: {error}"),
+    }
+}
+
+pub(crate) fn tear_fixture_enabled() -> bool {
+    std::env::var_os("WELD_TEAR_FIXTURE").is_some()
+}
+
+fn expect_gpu_frame_error() -> bool {
+    std::env::var_os("WELD_EXPECT_GPU_FRAME_ERROR").is_some()
+}
+
 fn initial_url() -> String {
+    if tear_fixture_enabled() {
+        return TEAR_FIXTURE_URL.into();
+    }
     if pixel_fixture_enabled() {
         PIXEL_FIXTURE_URL.into()
     } else {

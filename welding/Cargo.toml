@@ -29,9 +29,9 @@ wgpu-28 = [
 # cef-dll-sys) and activates working implementations of CefRuntime and the
 # platform producers. Without this feature the crate still compiles but all
 # producer constructors return a pending-wiring error.
-cef-runtime = ["dep:base64", "dep:cef", "dep:serde_json", "wgpu-30"]
-# Enable the OnPaint CPU-bitmap fallback path. Always available regardless of
-# GPU support, but requires a texture upload per frame.
+cef-runtime = ["dep:base64", "dep:cef", "dep:serde_json", "dep:cc", "dep:pkg-config"]
+# Expose CPU frames for custom producers without the CEF runtime. With
+# cef-runtime, software paint is always available.
 cpu-paint-fallback = []
 
 [dependencies]
@@ -46,13 +46,13 @@ wgpu_28 = { package = "wgpu", version = "28.0.0", features = ["metal"], optional
 wgpu_hal_28 = { package = "wgpu-hal", version = "28.0.0", optional = true }
 # CEF ABI layer: generated bindings + wrap_* handler macros + typed
 # AcceleratedPaintInfo. Only active under the `cef-runtime` feature.
-cef = { workspace = true, features = ["accelerated_osr", "sandbox"], optional = true }
+cef = { workspace = true, features = ["sandbox"], optional = true }
 base64 = { version = "0.22", optional = true }
 serde_json = { version = "1", optional = true }
 # Shared native-texture interop core. Welding owns the CEF callback lifetime,
-# modifier fallback, and producer synchronization policy; Graft owns each
-# native resource -> wgpu wrapper. Pin the reviewed interop ABI exactly.
-grafting = { git = "https://github.com/merely-made/wgpu-graft.git", branch = "main", default-features = false }
+# layout handling, and producer synchronization policy; Graft owns each
+# native resource -> wgpu wrapper.
+grafting = { version = "0.6.2", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = [
@@ -86,6 +86,10 @@ libloading = "0.9"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
+
+[build-dependencies]
+cc = { version = "1", optional = true }
+pkg-config = { version = "0.3", optional = true }
 
 [lints]
 workspace = true

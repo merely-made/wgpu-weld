@@ -9,30 +9,24 @@
 //! # Running
 //!
 //! ```text
-//! export CEF_PATH=/path/to/cef_binary_156.x_linux64
-//! export LD_LIBRARY_PATH=$CEF_PATH:$LD_LIBRARY_PATH
 //! cargo run -p demo-weld-linux
 //! ```
 //!
-//! Validated against Intel/Mesa + Vulkan + X11, and since 2026-08-16 against
-//! **AMD Renoir / RADV** (Mesa 26.1.5) on the wgpu-30 row. NVIDIA proprietary
-//! and Wayland are not currently supported by the CEF Linux DMABUF path.
-//!
-//! AMD needs wgpu 30. CEF supplies `DRM_FORMAT_MOD_INVALID` there rather than
-//! an explicit modifier, and importing that needs
-//! `VK_EXT_image_drm_format_modifier`, which wgpu only enables from 30 on and
-//! surfaces as `VULKAN_EXTERNAL_MEMORY_DMA_BUF`. This demo requests that
-//! feature when the adapter has it and creates the unified device through
-//! Graft's extension-aware helper; welding then imports the buffer as
-//! `DRM_FORMAT_MOD_LINEAR`.
+//! CEF's build downloads the matching runtime. On AMD RADV the producer may
+//! omit the memory layout. Weld asks the driver to copy that image rather
+//! than interpreting a tiled buffer as linear. Set `WELD_FRAME_TRANSFER` to
+//! `gpu-only` or `cpu-only` to require one path.
 //!
 //! # Deterministic pixel validation
 //!
 //! `WELD_PIXEL_FIXTURE=1` loads an embedded, animated dodger-blue page. With
-//! `WELD_EXIT_AFTER_FRAMES`, the demo reads a centered 64x64 block back and
-//! requires every pixel to match within a small color tolerance. A mismatch
+//! `WELD_EXIT_AFTER_FRAMES`, the demo checks the full page except its one
+//! animated corner pixel (in CSS pixels). A mismatch
 //! makes the process fail. `WELD_TEXTURE_DUMP=<path.ppm>` still writes the
 //! whole imported texture for diagnosis:
+//! `WELD_TEAR_FIXTURE=1` instead animates a full-window black/white fill and
+//! reads every imported frame in full; mixed pixels or a sequence that never
+//! changes color fail the tearing check.
 //!
 //! ```text
 //! WELD_TEXTURE_DUMP=/tmp/imported.ppm WELD_EXIT_AFTER_FRAMES=2 cargo run -p demo-weld-linux
@@ -98,6 +92,10 @@ const PIXEL_FIXTURE_URL: &str = concat!(
     "data:text/html;base64,",
     "PHN0eWxlPmh0bWwsYm9keXttYXJnaW46MDt3aWR0aDoxMDAlO2hlaWdodDoxMDAlO2JhY2tncm91bmQ6IzFlOTBmZn1pe3Bvc2l0aW9uOmZpeGVkO3dpZHRoOjFweDtoZWlnaHQ6MXB4fTwvc3R5bGU+PGk+PC9pPjxzY3JpcHQ+bGV0IG49MDtzZXRJbnRlcnZhbCgoKT0+ZG9jdW1lbnQucXVlcnlTZWxlY3RvcignaScpLnN0eWxlLmJhY2tncm91bmQ9bisrJTI/JyMwMDAnOicjZmZmJywxNik8L3NjcmlwdD4="
 );
+const TEAR_FIXTURE_URL: &str = concat!(
+    "data:text/html;base64,",
+    "PCFkb2N0eXBlIGh0bWw+PHN0eWxlPmh0bWwsYm9keXttYXJnaW46MDt3aWR0aDoxMDAlO2hlaWdodDoxMDAlO292ZXJmbG93OmhpZGRlbjtiYWNrZ3JvdW5kOiMwMDB9PC9zdHlsZT48c2NyaXB0PmxldCBuPTA7ZnVuY3Rpb24gZigpe2RvY3VtZW50LmJvZHkuc3R5bGUuYmFja2dyb3VuZENvbG9yPShuKyslMik/IiNmZmZmZmYiOiIjMDAwMDAwIjtyZXF1ZXN0QW5pbWF0aW9uRnJhbWUoZil9cmVxdWVzdEFuaW1hdGlvbkZyYW1lKGYpPC9zY3JpcHQ+"
+);
 const PIXEL_TOLERANCE: u8 = 8;
 
 // ── App state ─────────────────────────────────────────────────────────────────
@@ -121,6 +119,10 @@ struct DemoState {
     sampler: wgpu::Sampler,
     frame: Option<ImportedTexture>,
     frames_imported: u32,
+    tear_samples: u32,
+    tear_failures: u32,
+    tear_color_changes: u32,
+    tear_last_color: Option<[u8; 4]>,
     /// Where a crashed renderer is sent back to.
     recover_url: String,
     battery_started: bool,
@@ -176,7 +178,8 @@ impl ApplicationHandler for DemoApp {
             .expect("window creation failed"),
         );
 
-        let (device, queue, surface, surface_config) = pollster::block_on(async {
+        let transfer = frame_transfer();
+        let host = pollster::block_on(async {
             // Force the Vulkan backend: the DMABUF import path requires
             // wgpu's Vulkan HAL. Mesa's Vulkan ICD covers Intel / AMD;
             // NVIDIA's proprietary driver is known not to work with the
@@ -205,18 +208,23 @@ impl ApplicationHandler for DemoApp {
                 "adapter DMA-BUF import feature: {}",
                 !dmabuf_import.is_empty()
             );
-            let (device, queue) = welding::build_dmabuf_capable_device(
-                &adapter,
-                &wgpu::DeviceDescriptor {
-                    label: Some("welding-demo"),
-                    required_features: dmabuf_import,
-                    required_limits: wgpu::Limits::default(),
-                    experimental_features: wgpu::ExperimentalFeatures::disabled(),
-                    memory_hints: wgpu::MemoryHints::default(),
-                    trace: wgpu::Trace::Off,
+            let descriptor = wgpu::DeviceDescriptor {
+                label: Some("welding-demo"),
+                required_features: dmabuf_import,
+                ..Default::default()
+            };
+            let gpu_device = (transfer != welding::FrameTransfer::CpuOnly)
+                .then(|| welding::build_dmabuf_capable_device(&adapter, &descriptor));
+            let (device, queue) = match gpu_device {
+                Some(Ok(pair)) => pair,
+                Some(Err(error)) if transfer == welding::FrameTransfer::GpuOnly => {
+                    return Err(format!("GPU-only host cannot import DMA-BUFs: {error}"));
                 },
-            )
-            .expect("DMA-BUF-capable device creation failed");
+                _ => adapter
+                    .request_device(&wgpu::DeviceDescriptor::default())
+                    .await
+                    .expect("could not create the host display device"),
+            };
             let caps = surface.get_capabilities(&adapter);
             let fmt = caps
                 .formats
@@ -253,8 +261,17 @@ impl ApplicationHandler for DemoApp {
                 desired_maximum_frame_latency: 2,
             };
             surface.configure(&device, &cfg);
-            (device, queue, surface, cfg)
+            Ok((device, queue, surface, cfg))
         });
+        let (device, queue, surface, surface_config) = match host {
+            Ok(host) => host,
+            Err(error) => {
+                log::error!("{error}");
+                self.fixture_result = Some(false);
+                el.exit();
+                return;
+            }
+        };
 
         let host_ctx = HostWgpuContext::new(device, queue);
         log::info!("wgpu interop backend: {:?}", host_ctx.backend);
@@ -272,7 +289,7 @@ impl ApplicationHandler for DemoApp {
             win_size.height
         );
         let url = initial_url();
-        let mut producer = LinuxCefProducer::new(
+        let producer = LinuxCefProducer::new_with_frame_options(
             &cef_runtime,
             LinuxCefConfig {
                 surface: CefSurfaceConfig {
@@ -298,8 +315,20 @@ impl ApplicationHandler for DemoApp {
                     ..Default::default()
                 },
             },
-        )
-        .expect("failed to create CEF browser surface");
+            welding::linux_cef::LinuxFrameOptions {
+                transfer,
+                render_node: std::env::var_os("WELD_RENDER_NODE").map(Into::into),
+            },
+        );
+        let mut producer = match producer {
+            Ok(producer) => producer,
+            Err(error) => {
+                log::error!("could not create the requested CEF surface: {error}");
+                self.fixture_result = Some(false);
+                el.exit();
+                return;
+            }
+        };
         log::info!("CEF browser created");
         // CEF starts a windowless browser in an unspecified visibility state;
         // say it plainly.
@@ -320,6 +349,10 @@ impl ApplicationHandler for DemoApp {
             sampler,
             frame: None,
             frames_imported: 0,
+            tear_samples: 0,
+            tear_failures: 0,
+            tear_color_changes: 0,
+            tear_last_color: None,
             battery_started: false,
             ticks: 0,
             cdp_ticks: 0,
@@ -532,6 +565,40 @@ impl ApplicationHandler for DemoApp {
                 match s.producer.acquire_frame(&s.host_ctx) {
                     Ok(Some(new_frame)) => {
                         s.frames_imported += 1;
+                        if tear_fixture_enabled() {
+                            match probe::sample_full(
+                                &s.host_ctx.device,
+                                &s.host_ctx.queue,
+                                &new_frame.texture,
+                            ) {
+                                Ok(rb) => {
+                                    s.tear_samples += 1;
+                                    if !rb.uniform_within(8) || !rb.uniform_expected_fill(8) {
+                                        s.tear_failures += 1;
+                                        log::error!(
+                                            "TEAR FIXTURE FAIL: imported frame #{} contains mixed pixels; first pixels {:?}",
+                                            s.frames_imported,
+                                            rb.first_pixels
+                                        );
+                                    }
+                                    if let Some(color) = rb.first_pixels.first().copied() {
+                                        if s.tear_last_color.is_some_and(|last| {
+                                            last.iter().zip(color).any(|(a, b)| a.abs_diff(b) > 128)
+                                        }) {
+                                            s.tear_color_changes += 1;
+                                        }
+                                        s.tear_last_color = Some(color);
+                                    }
+                                },
+                                Err(error) => {
+                                    s.tear_failures += 1;
+                                    log::error!(
+                                        "TEAR FIXTURE FAIL: could not read imported frame #{}: {error}",
+                                        s.frames_imported
+                                    );
+                                },
+                            }
+                        }
                         log::info!(
                             "imported frame #{} ({}x{} {:?})",
                             s.frames_imported,
@@ -878,12 +945,12 @@ impl ApplicationHandler for DemoApp {
 
 fn main() {
     // MUST be first: CEF re-invokes this binary for renderer/GPU/utility subprocesses.
-    let cef_path = std::env::var("CEF_PATH")
-        .expect("CEF_PATH must point to the CEF binary distribution (contains libcef.so)");
+    let cef_path = cef::sys::get_cef_dir()
+        .expect("CEF runtime not found: rebuild the demo or set CEF_PATH to the matching distribution");
     let sandbox = match std::env::var("WELD_SANDBOX").as_deref() {
-        Ok("sandboxed") => CefSandboxMode::Sandboxed,
-        Ok(value) => panic!("WELD_SANDBOX must be 'sandboxed' or unset, got {value:?}"),
-        Err(std::env::VarError::NotPresent) => CefSandboxMode::UnsandboxedTrustedContent,
+        Ok("unsandboxed") => CefSandboxMode::UnsandboxedTrustedContent,
+        Ok("sandboxed") | Err(std::env::VarError::NotPresent) => CefSandboxMode::Sandboxed,
+        Ok(value) => panic!("WELD_SANDBOX must be 'sandboxed' or 'unsandboxed', got {value:?}"),
         Err(error) => panic!("WELD_SANDBOX is not valid Unicode: {error}"),
     };
     if let Some(code) = CefRuntime::execute_process_from(cef_path.as_ref(), sandbox)
@@ -932,7 +999,7 @@ fn main() {
 
     let mut app = DemoApp::new(runtime);
     event_loop.run_app(&mut app).expect("event loop error");
-    if pixel_fixture_enabled() && app.fixture_result != Some(true) {
+    if app.fixture_result == Some(false) || ((pixel_fixture_enabled() || tear_fixture_enabled()) && app.fixture_result.is_none()) {
         std::process::exit(1);
     }
 }
@@ -994,7 +1061,31 @@ fn report(s: &mut DemoState) -> bool {
                     Err(e) => log::error!("texture dump failed: {e}"),
                 }
             }
-            match probe::sample(&s.host_ctx.device, &s.host_ctx.queue, &frame.texture) {
+            let sampled = if tear_fixture_enabled() || pixel_fixture_enabled() {
+                probe::sample_full(&s.host_ctx.device, &s.host_ctx.queue, &frame.texture)
+            } else {
+                probe::sample(&s.host_ctx.device, &s.host_ctx.queue, &frame.texture)
+            };
+            match sampled {
+                Ok(rb) if tear_fixture_enabled() => {
+                    let uniform = rb.uniform_within(8) && rb.uniform_expected_fill(8);
+                    let passed = uniform
+                        && s.frames_imported >= exit_after_frames().unwrap_or(1)
+                        && s.tear_samples == s.frames_imported
+                        && s.tear_failures == 0
+                        && s.tear_color_changes > 0;
+                    log::info!(
+                        "TEAR FIXTURE {}: {}/{} full frames, {} failed, {} color transitions, {}x{}",
+                        if passed { "PASS" } else { "FAIL" },
+                        s.tear_samples,
+                        s.frames_imported,
+                        s.tear_failures,
+                        s.tear_color_changes,
+                        frame.size.width,
+                        frame.size.height
+                    );
+                    passed
+                },
                 Ok(rb) if pixel_fixture_enabled() => {
                     let Some(expected) = pixel_fixture_expected(frame.format) else {
                         log::error!(
@@ -1003,24 +1094,19 @@ fn report(s: &mut DemoState) -> bool {
                         );
                         return false;
                     };
-                    let matched = rb.matching_pixels(expected, PIXEL_TOLERANCE);
-                    let total = rb.total_pixels();
-                    if matched == total {
-                        log::info!(
-                            "PIXEL FIXTURE PASS: {matched}/{total} center pixels at {:?} matched {:?} ±{PIXEL_TOLERANCE}",
-                            rb.origin,
-                            expected
-                        );
-                        true
-                    } else {
-                        log::error!(
-                            "PIXEL FIXTURE FAIL: {matched}/{total} center pixels at {:?} matched {:?} ±{PIXEL_TOLERANCE}; first pixels {:?}",
-                            rb.origin,
-                            expected,
-                            rb.first_pixels
-                        );
-                        false
-                    }
+                    let scale = forced_scale().unwrap_or_else(|| s.window.scale_factor());
+                    let wrong = rb.wrong_page_pixels(
+                        frame.size.width as usize,
+                        scale.ceil() as usize,
+                        expected,
+                        PIXEL_TOLERANCE,
+                    );
+                    log::info!(
+                        "PIXEL FIXTURE {}: {} full-page pixels, {wrong} incorrect outside marker",
+                        if wrong == 0 { "PASS" } else { "FAIL" },
+                        rb.total_pixels()
+                    );
+                    wrong == 0
                 },
                 Ok(rb) if rb.looks_painted() => {
                     log::info!(
@@ -1057,7 +1143,14 @@ fn pixel_fixture_enabled() -> bool {
     std::env::var_os("WELD_PIXEL_FIXTURE").is_some()
 }
 
+fn tear_fixture_enabled() -> bool {
+    std::env::var_os("WELD_TEAR_FIXTURE").is_some()
+}
+
 fn initial_url() -> String {
+    if tear_fixture_enabled() {
+        return TEAR_FIXTURE_URL.into();
+    }
     if pixel_fixture_enabled() {
         PIXEL_FIXTURE_URL.into()
     } else {
@@ -1102,4 +1195,13 @@ fn env_background() -> Option<[u8; 3]> {
 
 fn log_scale_err(err: welding::WeldError) {
     log::error!("set_scale_factor failed: {err}");
+}
+
+fn frame_transfer() -> welding::FrameTransfer {
+    match std::env::var("WELD_FRAME_TRANSFER").as_deref() {
+        Err(_) | Ok("prefer-gpu") => welding::FrameTransfer::PreferGpu,
+        Ok("gpu-only" | "gpu") => welding::FrameTransfer::GpuOnly,
+        Ok("cpu-only" | "cpu") => welding::FrameTransfer::CpuOnly,
+        Ok(value) => panic!("WELD_FRAME_TRANSFER must be prefer-gpu, gpu-only, or cpu-only; got {value}"),
+    }
 }

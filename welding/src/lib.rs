@@ -36,7 +36,7 @@ pub extern crate wgpu_hal_28 as wgpu_hal;
 
 #[cfg(not(any(feature = "wgpu-28", feature = "wgpu-29", feature = "wgpu-30")))]
 compile_error!(
-    "welding needs one wgpu version feature: enable `wgpu-29` (default), `wgpu-30`, or `wgpu-28`"
+    "welding needs a host wgpu feature: enable `wgpu-30` (default), `wgpu-29`, or `wgpu-28`"
 );
 
 // File-descriptor numbers are process-wide and may be reused immediately after
@@ -50,10 +50,108 @@ pub(crate) fn lock_fd_table() -> std::sync::MutexGuard<'static, ()> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+/// Lock callback-shared state without turning an earlier panic into a second
+/// panic at the CEF FFI boundary. Poisoned state remains available for the
+/// caller to handle or conservatively ignore.
+pub(crate) fn callback_lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Keep Rust unwinding inside the process when an embedder callback, logger,
+/// or CEF handler panics. CEF callbacks are an FFI boundary: unwinding through
+/// them is undefined behavior. The fallback is deliberately the Rust default
+/// for the callback's return type; security-sensitive integer callbacks use
+/// `callback_boundary_or` with a deny/cancel value.
+pub(crate) fn callback_boundary<T: Default>(f: impl FnOnce() -> T) -> T {
+    callback_boundary_or(T::default(), f)
+}
+
+pub(crate) fn callback_boundary_or<T>(fallback: T, f: impl FnOnce() -> T) -> T {
+    callback_boundary_on_panic(f, fallback, || {})
+}
+
+// A user-supplied panic payload can itself panic on drop. Run its destructor
+// behind a second boundary; leak only the secondary payload in that case.
+fn discard_callback_panic(payload: Box<dyn std::any::Any + Send>) {
+    if let Err(second) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(payload))) {
+        std::mem::forget(second);
+    }
+}
+
+pub(crate) fn callback_boundary_on_panic<T>(
+    f: impl FnOnce() -> T,
+    fallback: T,
+    on_panic: impl FnOnce(),
+) -> T {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
+        Ok(value) => value,
+        Err(payload) => {
+            discard_callback_panic(payload);
+            // The fallback itself is also foreign-callback work. Contain a
+            // panic there too rather than letting it escape into CEF.
+            if let Err(payload) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(on_panic)) {
+                discard_callback_panic(payload);
+            }
+            fallback
+        },
+    }
+}
+
+#[cfg(test)]
+mod callback_lock_tests {
+    #[test]
+    fn a_panicking_payload_destructor_cannot_escape_the_callback() {
+        struct PanicOnDrop;
+        impl Drop for PanicOnDrop {
+            fn drop(&mut self) {
+                panic!("payload destructor");
+            }
+        }
+        let ret = super::callback_boundary_or(7, || std::panic::panic_any(PanicOnDrop));
+        assert_eq!(ret, 7);
+    }
+
+    #[test]
+    fn poisoned_callback_state_remains_lockable() {
+        let mutex = std::sync::Mutex::new(7);
+        let _ = std::panic::catch_unwind(|| {
+            let _guard = mutex.lock().expect("first lock");
+            panic!("poison test");
+        });
+        assert_eq!(*super::callback_lock(&mutex), 7);
+    }
+
+    #[test]
+    fn injected_panic_returns_through_callback_boundary() {
+        let returned = super::callback_boundary_or(17, || -> i32 {
+            panic!("injected callback panic");
+        });
+        assert_eq!(returned, 17);
+    }
+
+    #[test]
+    fn callback_panic_uses_conservative_continuation_then_fallback() {
+        let denied = std::cell::Cell::new(false);
+        let returned = super::callback_boundary_on_panic(
+            || -> i32 {
+                panic!("injected permission callback panic");
+            },
+            1,
+            || denied.set(true),
+        );
+        assert_eq!(returned, 1);
+        assert!(denied.get());
+    }
+}
+
 pub mod error;
 pub mod native_frame;
 pub mod runtime;
 pub mod surface;
+mod transfer;
+pub use transfer::FrameTransfer;
 
 #[cfg(target_os = "macos")]
 mod wgpu_compat;
@@ -117,6 +215,8 @@ pub use linux_cef::{LinuxCefConfig as PlatformCefConfig, LinuxCefProducer as Pla
 pub use auth::AuthId;
 pub use downloads::DownloadId;
 pub use error::WeldError;
+#[cfg(windows)]
+pub use native_frame::ReusableImportedTexture;
 #[cfg(target_os = "linux")]
 pub use native_frame::build_dmabuf_capable_device;
 pub use native_frame::{

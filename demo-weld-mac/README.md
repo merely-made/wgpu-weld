@@ -1,7 +1,8 @@
 # demo-weld-mac
 
 macOS demo: a live CEF surface imported into a wgpu Metal texture through
-`welding`, by way of `OnAcceleratedPaint`'s `IOSurfaceRef`.
+`welding`, by snapshotting `OnAcceleratedPaint`'s callback-scoped `IOSurfaceRef`
+into a host-owned IOSurface before returning from CEF.
 
 This is the demo that closes Phase 3 of the accelerated-OSR plan. It is shaped
 differently from `demo-weld-win` and `demo-weld-linux` for two reasons that are
@@ -86,8 +87,28 @@ example.com waits until `WELD_TIMEOUT_SECS` (default 60) gives up.
 | `WELD_SNAPSHOT_AFTER_SCRIPTED` | With scripted input, wait until every enabled gesture was sent before requesting the PNG. |
 | `WELD_RECEIPT` | Append navigation, script, PDF, and snapshot results here when a GUI launch has no stdout. |
 | `WELD_HISTORY` | After two real seconds, record `can_go_back` and `can_go_forward` in `WELD_RECEIPT`. |
+| `WELD_FRAME_TRANSFER` | `prefer-gpu` (default), `gpu-only`, or `cpu-only`. GPU-only requires a Metal host device; CPU-only asks CEF for software paints. |
+
+The legacy producer constructor has no host Metal context, so its default
+`prefer-gpu` policy uses CEF software paints. The host-aware prepared-profile
+constructor enables the GPU snapshot path on wgpu 28–31. Weld copies the
+callback-scoped IOSurface into an ordinary host-device texture and waits for
+that copy to complete before CEF may recycle the source. If that GPU snapshot
+fails, `prefer-gpu` attempts a checked CPU copy while the callback still owns
+the IOSurface; if both paths fail, acquisition returns a typed frame-copy
+error. `gpu-only` reports the GPU failure to the host and never publishes CPU
+pixels. A missing or non-Metal host selects software paints for `prefer-gpu`
+and is rejected by `gpu-only`.
 
 ## Verified on
+
+macOS 26.5.1, Apple M4 iMac (`aarch64-apple-darwin`), 2026-12-05, sandboxed
+CEF 156.0.31, current source: two 90-frame 1280×800 black/white tearing runs
+passed (61 and 27 transitions). A forced Metal snapshot failure also passed
+90/90 full-frame checks through the `prefer-gpu` IOSurface CPU fallback (3
+transitions); the matching `gpu-only` injected failure returned typed
+`FrameCopy`. Logs and receipts are retained locally under
+`Code/testing/wgpu-weld/mac-m4-cef156-current-*`.
 
 macOS 15.7.7, Intel iMac (`x86_64-apple-darwin`), 2026-08-10.
 

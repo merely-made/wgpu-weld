@@ -1,4 +1,5 @@
 /target/
+Cargo.lock
 build_logs/
 
 # sem (Ataraxy-Labs) semantic-diff index cache — local, never committed.
