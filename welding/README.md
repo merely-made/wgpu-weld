@@ -629,9 +629,9 @@ cannot tell CEF to delay source reuse: the callback returns the source to
 CEF's pool. The D3D11 copy therefore still flushes and waits for its event
 query inside the callback before returning. Removing that CPU wait without a
 CEF-provided source fence or changed lifetime contract would permit CEF to
-overwrite a source still being copied. The destination reuse goal is
-implemented; a fully CPU-wait-free source path remains blocked by CEF's
-callback lifetime contract.
+overwrite a source still being copied. Keep that callback wait. The remaining host-side goal is to import each
+destination once, reuse its texture and view, and submit without waiting on
+the host thread. Recheck allocation and handle-open counts after warm-up.
 
 ## CEF foibles
 

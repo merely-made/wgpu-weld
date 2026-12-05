@@ -23,9 +23,9 @@ Publishing the crate is a separate operation.
   page from the demo.
 - Windows CEF paint keeps CEF-owned callback resources callback-scoped, reuses
   host-owned allocations, and uses a shared GPU fence with correct producer and
-  consumer ordering. The callback path performs no per-frame allocation and
-  no CPU wait. If the existing Weld/Graft seams cannot meet those conditions,
-  document the exact unsatisfied ordering/lifetime edge and do not claim it.
+  consumer ordering. Keep the D3D11 source-copy wait inside the paint callback.
+  After warm-up, require zero destination texture allocations, destination
+  handle reopens, and host-thread waits on the reusable path.
 - macOS and Linux have a tearing regression test with a positive-control page,
   frame sequence, and a checkable tear verdict.
 - Sandboxing is the default in supported demo/runtime setup. Unsandboxed mode
@@ -53,8 +53,8 @@ live APIs and CEF 156 source.
 
 Done when the manifest graph is registry-only and bounded, sandbox defaults
 and host bootstrap paths are consistent, callback panics are contained, and
-the Windows path meets the reuse/fence/no-wait/no-allocation invariant or has
-the exact blocker recorded without a false capability claim.
+the Windows path reuses imported destinations without a host-thread wait,
+or identifies the remaining operation without counting the callback wait as a failure.
 
 ### P3. Tear detection and newcomer path
 
@@ -104,8 +104,8 @@ and manifest checks; remaining host gaps are explicit.
 - Windows CEF 156, with the staged DLL hash matched to Cargo's output: three
   leased slots applied backpressure and recovered after resize. GPU and forced
   CPU fallback each returned 4,096/4,096 expected pixels; strict GPU reported
-  the injected error. Source-copy completion and per-publication handles and
-  wrappers are **still open** against the zero-wait and zero-allocation gates.
+  the injected error. The source-copy wait is required. Per-publication handles and wrappers
+  remain; cached destination import and a wait-free host path must be verified separately.
 - Apple M4 on the source-matched CEF 156 bundle: 90/90 correct 1280×800
   frames twice (61 and 27 color changes), and 90/90 correct frames through the
   forced GPU-to-CPU fallback. Strict GPU refused that failure.
