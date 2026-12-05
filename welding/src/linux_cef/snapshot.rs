@@ -136,6 +136,10 @@ impl Copier {
         self.device.is_some()
     }
 
+    pub(super) fn transfer(&self) -> FrameTransfer {
+        self.options.transfer
+    }
+
     pub(super) fn snapshot(
         &mut self,
         info: &cef::AcceleratedPaintInfo,
@@ -205,13 +209,16 @@ impl Copier {
         &self,
         frame: NativeFrame,
         host: &crate::HostWgpuContext,
-    ) -> Result<crate::ImportedTexture, ImportError> {
+    ) -> Result<(crate::ImportedTexture, crate::CefSurfaceMode), ImportError> {
         use crate::WgpuTextureImporter;
+        let mode = frame.surface_mode();
         if self.options.transfer != FrameTransfer::PreferGpu {
-            return WgpuTextureImporter::import_with_transfer(frame, host, self.options.transfer);
+            let texture =
+                WgpuTextureImporter::import_with_transfer(frame, host, self.options.transfer)?;
+            return Ok((texture, mode));
         }
         let NativeFrame::DmaBufImage(image) = frame else {
-            return WgpuTextureImporter::import(frame, host);
+            return Ok((WgpuTextureImporter::import(frame, host)?, mode));
         };
         // The Vulkan importer consumes the fd even on failure. Retain our
         // owned snapshot so a host lacking external-image support can receive
@@ -244,7 +251,7 @@ impl Copier {
             WgpuTextureImporter::import(NativeFrame::DmaBufImage(for_host), host)
         };
         match gpu_copy() {
-            Ok(texture) => Ok(texture),
+            Ok(texture) => Ok((texture, crate::CefSurfaceMode::AcceleratedPaint)),
             Err(gpu_error) => {
                 let device = self
                     .device
@@ -269,7 +276,10 @@ impl Copier {
                 let cpu = source
                     .copy_cpu(device, format, generation)
                     .map_err(|e| ImportError::FrameCopy(format!("{gpu_error}; {e}")))?;
-                WgpuTextureImporter::import(cpu, host)
+                Ok((
+                    WgpuTextureImporter::import(cpu, host)?,
+                    crate::CefSurfaceMode::CpuPaint,
+                ))
             },
         }
     }

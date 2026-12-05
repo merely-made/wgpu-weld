@@ -719,6 +719,11 @@ impl CefSurfaceConfig {
 pub trait CefSurfaceProducer {
     fn surface_mode(&self) -> CefSurfaceMode;
 
+    /// The transfer policy configured at producer creation.
+    fn frame_transfer(&self) -> crate::FrameTransfer {
+        crate::FrameTransfer::PreferGpu
+    }
+
     fn capabilities(&self) -> CefSurfaceCapabilities {
         CefSurfaceCapabilities::probe()
     }
@@ -743,6 +748,17 @@ pub trait CefSurfaceProducer {
         &mut self,
         ctx: &HostWgpuContext,
     ) -> Result<Option<ImportedTexture>, WeldError>;
+
+    /// Acquire a texture and report how its pixels crossed to the host.
+    /// Uploading CPU pixels produces a GPU texture but still reports CPU paint.
+    /// A producer with per-frame fallback must override this fixed-mode default.
+    fn acquire_frame_with_mode(
+        &mut self,
+        ctx: &HostWgpuContext,
+    ) -> Result<Option<(ImportedTexture, CefSurfaceMode)>, WeldError> {
+        let frame = self.acquire_frame(ctx)?;
+        Ok(frame.map(|texture| (texture, self.surface_mode())))
+    }
 
     /// Acquire a Windows DX12 frame from Weld's bounded reusable destination
     /// pool. Call `release_after_submit` after the final queue submission that

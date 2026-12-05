@@ -400,6 +400,13 @@ impl LinuxCefProducer {
 // needless_return: cfg-dispatch bodies end in `return X;` so the scaffold block can follow.
 #[allow(unreachable_code, unused_variables, clippy::needless_return)]
 impl CefSurfaceProducer for LinuxCefProducer {
+    fn frame_transfer(&self) -> crate::FrameTransfer {
+        #[cfg(feature = "cef-runtime")]
+        return crate::callback_lock(&self.copier).transfer();
+        #[cfg(not(feature = "cef-runtime"))]
+        crate::FrameTransfer::PreferGpu
+    }
+
     fn surface_mode(&self) -> CefSurfaceMode {
         #[cfg(feature = "cef-runtime")]
         if !self.shared_texture { return CefSurfaceMode::CpuPaint; }
@@ -418,6 +425,13 @@ impl CefSurfaceProducer for LinuxCefProducer {
         &mut self,
         ctx: &HostWgpuContext,
     ) -> Result<Option<ImportedTexture>, WeldError> {
+        Ok(self.acquire_frame_with_mode(ctx)?.map(|(texture, _)| texture))
+    }
+
+    fn acquire_frame_with_mode(
+        &mut self,
+        ctx: &HostWgpuContext,
+    ) -> Result<Option<(ImportedTexture, CefSurfaceMode)>, WeldError> {
         match self.try_acquire_native_frame()? {
             None => Ok(None),
             Some(f) => {
@@ -427,7 +441,8 @@ impl CefSurfaceProducer for LinuxCefProducer {
                 }
                 #[cfg(not(feature = "cef-runtime"))]
                 {
-                    Ok(Some(crate::WgpuTextureImporter::import(f, ctx)?))
+                    let mode = f.surface_mode();
+                    Ok(Some((crate::WgpuTextureImporter::import(f, ctx)?, mode)))
                 }
             },
         }
@@ -448,7 +463,7 @@ impl CefSurfaceProducer for LinuxCefProducer {
             return match frame {
                 None => Ok(None),
                 Some(f) => Ok(Some(crate::surface::PopupSurface {
-                    texture: crate::callback_lock(&self.copier).import(f, ctx)?,
+                    texture: crate::callback_lock(&self.copier).import(f, ctx)?.0,
                     rect,
                 })),
             };

@@ -244,10 +244,18 @@ impl WindowsCefProducer {
                 .into());
             }
             let callback_copier = if accelerated_enabled {
-                Some(Arc::new(D3d11CallbackFrameCopier::new(host_ctx)?))
+                match D3d11CallbackFrameCopier::new(host_ctx) {
+                    Ok(copier) => Some(Arc::new(copier)),
+                    Err(error) if frame_transfer == crate::FrameTransfer::PreferGpu => {
+                        log::warn!("CEF will use software paint: {error}");
+                        None
+                    },
+                    Err(error) => return Err(error.into()),
+                }
             } else {
                 None
             };
+            let accelerated_enabled = callback_copier.is_some();
             let copy_failed = Arc::new(AtomicBool::new(false));
 
             let popup_slot: Arc<Mutex<Option<Dx12SharedTexture>>> = Arc::new(Mutex::new(None));
@@ -535,6 +543,10 @@ impl WindowsCefProducer {
 // needless_return: cfg-dispatch bodies end in `return X;` so the scaffold block can follow.
 #[allow(unreachable_code, unused_variables, clippy::needless_return)]
 impl CefSurfaceProducer for WindowsCefProducer {
+    fn frame_transfer(&self) -> crate::FrameTransfer {
+        self.frame_transfer
+    }
+
     fn surface_mode(&self) -> CefSurfaceMode {
         #[cfg(feature = "cef-runtime")]
         if !self.accelerated_enabled {
@@ -616,10 +628,21 @@ impl CefSurfaceProducer for WindowsCefProducer {
         &mut self,
         ctx: &HostWgpuContext,
     ) -> Result<Option<ImportedTexture>, WeldError> {
+        Ok(self.acquire_frame_with_mode(ctx)?.map(|(texture, _)| texture))
+    }
+
+    fn acquire_frame_with_mode(
+        &mut self,
+        ctx: &HostWgpuContext,
+    ) -> Result<Option<(ImportedTexture, CefSurfaceMode)>, WeldError> {
         #[cfg(feature = "cef-runtime")]
         {
-            match self.try_acquire_native_frame()? {
-                Some(NativeFrame::Dx12SharedTexture(frame)) => Ok(Some(
+            let Some(frame) = self.try_acquire_native_frame()? else {
+                return Ok(None);
+            };
+            let mode = frame.surface_mode();
+            let texture = match frame {
+                NativeFrame::Dx12SharedTexture(frame) => {
                     WgpuTextureImporter::import_owned_dx12_callback_frame_with_scratch(
                         frame,
                         ctx,
@@ -629,14 +652,11 @@ impl CefSurfaceProducer for WindowsCefProducer {
                                 "DX12 frame arrived without an enabled DX12 copier",
                             ))?
                             .cache_flush_buffer(),
-                    )?,
-                )),
-                Some(frame @ NativeFrame::CpuBitmap(_)) => {
-                    Ok(Some(WgpuTextureImporter::import(frame, ctx)?))
+                    )?
                 },
-                Some(frame) => Ok(Some(WgpuTextureImporter::import(frame, ctx)?)),
-                None => Ok(None),
-            }
+                frame => WgpuTextureImporter::import(frame, ctx)?,
+            };
+            Ok(Some((texture, mode)))
         }
         #[cfg(not(feature = "cef-runtime"))]
         {

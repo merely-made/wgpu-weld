@@ -80,7 +80,7 @@ path. Per-platform detail, and the difference between "verified on that
 hardware" and "implemented but not yet run there", is in
 [`welding/README.md`](welding/README.md).
 
-The candidate accepts `cef >=154.5.0, <157.0.0`. With CEF
+The unpublished 0.15.1 candidate accepts `cef >=154.5.0, <157.0.0`. With CEF
 `156.7.0+156.0.31`, the sandboxed Windows demo rendered its test page and
 matched all 4,096 sampled pixels. The library tests also ran on an Intel Mac
 (macOS 15.8). These are distinct from the full-frame tearing checks.
@@ -221,7 +221,7 @@ an existing CDP client drive an off-screen browser.
 
 ## Use
 
-For wgpu hosts that want an app-shipped Chromium lane. Three constraints
+For wgpu hosts that ship Chromium with their app, four constraints
 govern every consumer (details in [`welding/README.md`](welding/README.md)):
 
 1. CEF re-executes the host binary for its subprocesses on Linux: call
@@ -234,12 +234,13 @@ govern every consumer (details in [`welding/README.md`](welding/README.md)):
    through CEF's bootstrap executable and borrows its
    `CefWindowsSandboxContext`; the ordinary executable path rejects that mode.
    The fallback `UnsandboxedTrustedContent` mode is for trusted content.
-3. CEF's paint handles are callback-scoped: `welding` takes ownership inside
-   the callback, using a pixel copy on Windows and a `CFRetain`ed IOSurface
-   wrapped zero-copy on macOS, and exposes only owned resources.
-4. CEF is not a system library: ship libcef with the app and point
-   `CEF_PATH` at the CEF binary distribution that matches the resolved `cef`
-   crate.
+3. CEF may repaint its source as soon as the paint callback returns. The
+   candidate snapshots it before returning: a shared D3D texture on Windows,
+   a host Metal texture on macOS, or a driver-copied DMA-BUF on Linux.
+   Choose `FrameTransfer::GpuOnly` to require GPU transfer, `CpuOnly` to
+   require CPU pixels, or the default `PreferGpu` to allow CPU fallback.
+4. Ship the matching CEF runtime with the app. The demo bundlers use the
+   distribution downloaded by Cargo unless you provide your own `CEF_PATH`.
 
 The library defaults to wgpu 30 and also carries `wgpu-29` and `wgpu-28`.
 Select 29 or 28 with default features disabled; combine `cef-runtime` with

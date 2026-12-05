@@ -524,8 +524,11 @@ impl DemoApp {
 
         s.cef_runtime.do_message_loop_work();
 
-        match s.producer.acquire_frame(&s.host_ctx) {
-            Ok(Some(new_frame)) => {
+        match s.producer.acquire_frame_with_mode(&s.host_ctx) {
+            Ok(Some((new_frame, mode))) => {
+                if s.frames_imported == 0 {
+                    eprintln!("weld demo: first frame used {mode:?}");
+                }
                 s.frames_imported += 1;
                 if tear_fixture_enabled() {
                     match probe::sample_full(

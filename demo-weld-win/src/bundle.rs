@@ -44,7 +44,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             continue;
         };
         if message["reason"] != "compiler-artifact"
-            || message["target"]["name"] != "demo_weld_win"
+            || message["target"]["name"] != "demo_weld_win_client"
             || !message["target"]["kind"]
                 .as_array()
                 .is_some_and(|kinds| kinds.iter().any(|kind| kind == "cdylib"))

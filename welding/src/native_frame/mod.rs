@@ -91,6 +91,14 @@ pub enum NativeFrameKind {
 }
 
 impl NativeFrame {
+    pub(crate) fn surface_mode(&self) -> crate::CefSurfaceMode {
+        #[cfg(any(feature = "cpu-paint-fallback", feature = "cef-runtime"))]
+        if matches!(self, Self::CpuBitmap(_)) {
+            return crate::CefSurfaceMode::CpuPaint;
+        }
+        crate::CefSurfaceMode::AcceleratedPaint
+    }
+
     pub fn kind(&self) -> NativeFrameKind {
         match self {
             NativeFrame::Dx12SharedTexture(_) => NativeFrameKind::Dx12SharedTexture,

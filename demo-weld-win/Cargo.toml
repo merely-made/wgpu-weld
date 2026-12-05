@@ -16,7 +16,8 @@ name = "bundle-demo-weld-win"
 path = "src/bundle.rs"
 
 [lib]
-name = "demo_weld_win"
+# MSVC normalizes the direct executable's PDB name to demo_weld_win.pdb.
+name = "demo_weld_win_client"
 path = "src/lib.rs"
 crate-type = ["cdylib"]
 

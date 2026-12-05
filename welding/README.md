@@ -10,6 +10,9 @@ Pass `FrameTransfer` to `WindowsCefProducer::new_with_transfer` or
 `LinuxFrameOptions::transfer` in `LinuxCefProducer::new_with_frame_options`.
 `WgpuTextureImporter::import_with_transfer` also checks the policy when
 importing an already-produced frame.
+`CefSurfaceProducer::frame_transfer()` gives the configured policy.
+`acquire_frame_with_mode` returns the actual path alongside each texture,
+including when GPU import fails and the default delivers CPU pixels.
 
 Use it when you want a full Chromium in your renderer, and you are willing to
 ship Chromium to get it. If you would rather use the webview the OS already
@@ -48,9 +51,9 @@ Version 0.15.0 targets CEF 154 (`154.5.0+154.0.34`, Chromium
 runtime; CEF 151 binaries are not supported. The migration was qualified on
 Windows (receipts under `../docs/receipts/cef154_windows_20261007/`). The
 historical tables below continue to describe CEF 151, with fresh Mac and Linux
-runtime gates still open. Main's lockfile has since moved to CEF 156
-(`156.7.0+156.0.31`) under a `>=154.5.0` requirement; see the repository README
-for what has run there.
+runtime gates still open for that historical release. The unpublished 0.15.1
+candidate accepts `cef >=154.5.0, <157.0.0` and has rendered with CEF
+`156.7.0+156.0.31` on Windows, Apple Silicon and AMD Linux.
 
 ## 0.15.0 (2026-10-17)
 
@@ -692,11 +695,12 @@ demos, not arbitrary web content.
 
 ### 3. Handle lifetime
 
-The resource `OnAcceleratedPaint` hands over is callback-scoped. `welding`
-copies or retains it inside the callback and only ever exposes an owned
-resource: a D3D11 copy into a weld-owned shared texture on Windows, a
-`CFRetain`ed `IOSurface` on macOS, `dup(2)`ed plane fds on Linux. Never hold
-CEF's own handle past the callback.
+CEF can reuse the storage from `OnAcceleratedPaint` once the callback returns.
+In 0.15.1 Weld copies the pixels before then: into a shared D3D texture on
+Windows, a host Metal texture on macOS, or an owned DMA-BUF on Linux.
+Retaining an IOSurface or duplicating its Linux counterpart's file
+descriptor alone does not freeze the pixels. With CPU transfer, the host
+receives its own pixel buffer instead.
 
 ### 4. Distribution
 
@@ -712,8 +716,9 @@ crates download and link it at build time.
   pending-wiring error; `CefSurfaceCapabilities::probe()` also reports the
   CEF-backed browser features as unsupported, which keeps `cargo check` cheap
   without overstating runtime support.
-- `cpu-paint-fallback` (off by default) enables the slower `OnPaint` CPU-bitmap
-  path, for when accelerated OSR is unavailable.
+- `cpu-paint-fallback` exposes CPU bitmap frames for custom producers built
+  without CEF. With `cef-runtime`, CPU transfer is already available. Select
+  `FrameTransfer::CpuOnly`, `GpuOnly` or `PreferGpu` on the producer.
 
 ## License
 

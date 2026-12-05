@@ -439,11 +439,11 @@ impl ApplicationHandler for DemoApp {
 
             WindowEvent::RedrawRequested => {
                 if s.frame_transfer == FrameTransfer::CpuOnly {
-                    match s.producer.acquire_frame(&s.host_ctx) {
-                        Ok(Some(frame)) => {
+                    match s.producer.acquire_frame_with_mode(&s.host_ctx) {
+                        Ok(Some((frame, mode))) => {
                             s.frames_imported += 1;
                             eprintln!(
-                                "weld demo: imported CPU-policy frame #{} ({}x{} {:?})",
+                                "weld demo: imported CPU-policy frame #{} via {mode:?} ({}x{} {:?})",
                                 s.frames_imported,
                                 frame.size.width,
                                 frame.size.height,
@@ -519,11 +519,11 @@ impl ApplicationHandler for DemoApp {
                                 ..
                             },
                         )) if s.frame_transfer == FrameTransfer::PreferGpu => {
-                            match s.producer.acquire_frame(&s.host_ctx) {
-                                Ok(Some(frame)) => {
+                            match s.producer.acquire_frame_with_mode(&s.host_ctx) {
+                                Ok(Some((frame, mode))) => {
                                     s.frames_imported += 1;
                                     eprintln!(
-                                        "weld demo: imported CPU fallback frame #{} ({}x{} {:?})",
+                                        "weld demo: imported CPU fallback frame #{} via {mode:?} ({}x{} {:?})",
                                         s.frames_imported,
                                         frame.size.width,
                                         frame.size.height,

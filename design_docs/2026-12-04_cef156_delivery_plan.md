@@ -95,6 +95,12 @@ and manifest checks; remaining host gaps are explicit.
 - 2026-12-05: the candidate uses registry Graft 0.6.2 and
   `cef >=154.5.0, <157.0.0`. The private fleet gate builds the supported
   rows with the runtime enabled. All demo platforms default to the sandbox.
+- 0.15.1 is the unpublished candidate. Consumers can query the configured
+  transfer policy and the actual transfer of a delivered texture separately.
+  Windows' 4,096-pixel check returned `CpuPaint` both when requested and
+  after an injected GPU failure. The Windows bootstrap client has its own
+  Cargo target name: parallel builds used to race the direct executable for
+  the same MSVC symbol file.
 - Windows CEF 156, with the staged DLL hash matched to Cargo's output: three
   leased slots applied backpressure and recovered after resize. GPU and forced
   CPU fallback each returned 4,096/4,096 expected pixels; strict GPU reported

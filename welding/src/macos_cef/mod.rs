@@ -556,6 +556,10 @@ impl MacosCefProducer {
 // needless_return: cfg-dispatch bodies end in `return X;` so the scaffold block can follow.
 #[allow(unreachable_code, unused_variables, clippy::needless_return)]
 impl CefSurfaceProducer for MacosCefProducer {
+    fn frame_transfer(&self) -> crate::FrameTransfer {
+        self.frame_transfer
+    }
+
     fn surface_mode(&self) -> CefSurfaceMode {
         #[cfg(feature = "cef-runtime")]
         if !self.accelerated_enabled {
@@ -632,10 +636,18 @@ impl CefSurfaceProducer for MacosCefProducer {
         &mut self,
         ctx: &HostWgpuContext,
     ) -> Result<Option<ImportedTexture>, WeldError> {
-        match self.try_acquire_native_frame()? {
-            None => Ok(None),
-            Some(f) => Ok(Some(WgpuTextureImporter::import(f, ctx)?)),
-        }
+        Ok(self.acquire_frame_with_mode(ctx)?.map(|(texture, _)| texture))
+    }
+
+    fn acquire_frame_with_mode(
+        &mut self,
+        ctx: &HostWgpuContext,
+    ) -> Result<Option<(ImportedTexture, CefSurfaceMode)>, WeldError> {
+        let Some(frame) = self.try_acquire_native_frame()? else {
+            return Ok(None);
+        };
+        let mode = frame.surface_mode();
+        Ok(Some((WgpuTextureImporter::import(frame, ctx)?, mode)))
     }
 
     fn acquire_popup(
