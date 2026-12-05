@@ -1471,13 +1471,18 @@ impl CefSurfaceProducer for WindowsCefProducer {
         self.browser_id.load(Ordering::Acquire)
     }
 
+    fn is_closed(&self) -> bool {
+        WindowsCefProducer::is_closed(self)
+    }
+
     fn close(&mut self) -> Result<(), WeldError> {
         #[cfg(feature = "cef-runtime")]
         {
+            if self.is_closed() || self.close_requested.swap(true, Ordering::AcqRel) {
+                return Ok(());
+            }
             self.scripts.fail_all("browser closed");
             self.cookies.fail_active("browser closed");
-            self.closed.store(false, Ordering::Release);
-            self.close_requested.store(true, Ordering::Release);
             if let Some(host) = self.browser().and_then(|browser| browser.host()) {
                 log::debug!("requesting CEF browser close");
                 host.close_browser(true as _);

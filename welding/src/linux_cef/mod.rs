@@ -1139,9 +1139,19 @@ impl CefSurfaceProducer for LinuxCefProducer {
         self.browser_id
     }
 
+    fn is_closed(&self) -> bool {
+        #[cfg(feature = "cef-runtime")]
+        return self.browser.is_valid() == 0;
+        #[cfg(not(feature = "cef-runtime"))]
+        false
+    }
+
     fn close(&mut self) -> Result<(), WeldError> {
         #[cfg(feature = "cef-runtime")]
         {
+            if self.browser_id == 0 || self.is_closed() {
+                return Ok(());
+            }
             self.scripts.fail_all("browser closed");
             self.cookies.fail_active("browser closed");
             if let Some(host) = self.browser.host() {

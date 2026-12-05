@@ -1204,6 +1204,14 @@ pub trait CefSurfaceProducer {
     /// callback events in the `CefClient` vtable.
     fn browser_id(&self) -> i32;
 
+    /// Whether CEF has finished closing this browser. A successful `close()`
+    /// only requests shutdown. Keep pumping CEF until this returns true,
+    /// then drop the producer before dropping the runtime. The default for
+    /// third-party producers is false (closure not confirmed).
+    fn is_closed(&self) -> bool {
+        false
+    }
+
     fn close(&mut self) -> Result<(), WeldError>;
 }
 
