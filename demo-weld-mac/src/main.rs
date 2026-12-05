@@ -100,12 +100,13 @@ struct PendingState {
     surface: wgpu::Surface<'static>,
     surface_config: wgpu::SurfaceConfiguration,
     host_ctx: HostWgpuContext,
-    cef_runtime: CefRuntime,
     config: MacosCefConfig,
     profile: PreparedMacosCefProfile,
     blit: blit::Blit,
     recover_url: String,
     snapshot_path: Option<std::path::PathBuf>,
+    // The prepared profile owns a CEF request context.
+    cef_runtime: CefRuntime,
 }
 
 struct DemoState {
@@ -113,7 +114,6 @@ struct DemoState {
     surface: wgpu::Surface<'static>,
     surface_config: wgpu::SurfaceConfiguration,
     host_ctx: HostWgpuContext,
-    cef_runtime: CefRuntime,
     producer: MacosCefProducer,
     blit: blit::Blit,
     frame: Option<ImportedTexture>,
@@ -139,6 +139,8 @@ struct DemoState {
     focus_attempted: bool,
     started_at: Instant,
     history_checked: bool,
+    // Drop browser, frame and popup references before CefShutdown.
+    cef_runtime: CefRuntime,
 }
 
 impl ApplicationHandler for DemoApp {
@@ -988,9 +990,27 @@ fn main() {
             break;
         }
     }
-    if (pixel_fixture_enabled() || tear_fixture_enabled() || expect_gpu_frame_error())
-        && app.fixture_result != Some(true)
-    {
+    // close() only requests closure; CEF still needs the main-thread pump.
+    if let Some(s) = app.state.as_mut() {
+        if let Err(error) = s.producer.close() {
+            log::error!("could not close the CEF browser: {error}");
+            std::process::exit(1);
+        }
+        let closing = Instant::now();
+        while !s.producer.is_closed() {
+            if closing.elapsed() >= timeout {
+                log::error!("CEF browser did not finish closing");
+                std::process::exit(1);
+            }
+            s.cef_runtime.do_message_loop_work();
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+    let failed = (pixel_fixture_enabled() || tear_fixture_enabled() || expect_gpu_frame_error())
+        && app.fixture_result != Some(true);
+    drop(app);
+    log::info!("CEF shutdown complete");
+    if failed {
         std::process::exit(1);
     }
 }

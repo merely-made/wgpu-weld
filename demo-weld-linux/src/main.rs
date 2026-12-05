@@ -112,7 +112,6 @@ struct DemoState {
     surface: wgpu::Surface<'static>,
     surface_config: wgpu::SurfaceConfiguration,
     host_ctx: HostWgpuContext,
-    cef_runtime: CefRuntime,
     producer: LinuxCefProducer,
     pipeline: wgpu::RenderPipeline,
     bg_layout: wgpu::BindGroupLayout,
@@ -149,6 +148,8 @@ struct DemoState {
     mods: EventModifiers,
     focus_pending: bool,
     focus_attempted: bool,
+    // Drop browser, frame and popup references before CefShutdown.
+    cef_runtime: CefRuntime,
 }
 
 impl DemoApp {
@@ -1002,7 +1003,28 @@ fn main() {
 
     let mut app = DemoApp::new(runtime);
     event_loop.run_app(&mut app).expect("event loop error");
-    if app.fixture_result == Some(false) || ((pixel_fixture_enabled() || tear_fixture_enabled()) && app.fixture_result.is_none()) {
+    // close() only requests closure; CEF still needs the main-thread pump.
+    if let Some(s) = app.state.as_mut() {
+        if let Err(error) = s.producer.close() {
+            log::error!("could not close the CEF browser: {error}");
+            std::process::exit(1);
+        }
+        let closing = Instant::now();
+        let close_timeout = exit_after_seconds().unwrap_or(Duration::from_secs(60));
+        while !s.producer.is_closed() {
+            if closing.elapsed() >= close_timeout {
+                log::error!("CEF browser did not finish closing");
+                std::process::exit(1);
+            }
+            s.cef_runtime.do_message_loop_work();
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+    let failed = app.fixture_result == Some(false)
+        || ((pixel_fixture_enabled() || tear_fixture_enabled()) && app.fixture_result.is_none());
+    drop(app);
+    log::info!("CEF shutdown complete");
+    if failed {
         std::process::exit(1);
     }
 }
