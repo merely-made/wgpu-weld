@@ -6,7 +6,7 @@
 crate = "base64"
 copies = ["0.22.1 from crates.io", "0.23.1 from crates.io"]
 holders = [
-  { holds = "0.22.1", holder = "welding 0.15.0", class = "family" },
+  { holds = "0.22.1", holder = "welding 0.15.1", class = "family" },
 ]
 
 [[duplicate]]
@@ -77,14 +77,6 @@ holders = [
 ]
 
 [[duplicate]]
-crate = "getrandom"
-copies = ["0.2.17 from crates.io", "0.3.4 from crates.io", "0.4.3 from crates.io"]
-holders = [
-  { holds = "0.2.17", holder = "ring 0.17.14", class = "latest" },
-  { holds = "0.3.4", holder = "ahash 0.8.12", class = "still needs it", newer = "0.8.15" },
-]
-
-[[duplicate]]
 crate = "glow"
 copies = ["0.16.0 from crates.io", "0.17.0 from crates.io"]
 holders = [
@@ -93,7 +85,7 @@ holders = [
 
 [[duplicate]]
 crate = "hashbrown"
-copies = ["0.15.5 from crates.io", "0.16.1 from crates.io", "0.17.1 from crates.io"]
+copies = ["0.15.5 from crates.io", "0.16.1 from crates.io", "0.17.2 from crates.io"]
 holders = [
   { holds = "0.15.5", holder = "gpu-descriptor 0.3.2", class = "latest" },
   { holds = "0.16.1", holder = "gpu-allocator 0.28.0", class = "latest" },
@@ -117,14 +109,14 @@ holders = [
 
 [[duplicate]]
 crate = "libloading"
-copies = ["0.8.9 from crates.io", "0.9.0 from crates.io"]
+copies = ["0.8.9 from crates.io", "0.9.1 from crates.io"]
 holders = [
   { holds = "0.8.9", holder = "ash 0.38.0+1.3.281", class = "latest" },
   { holds = "0.8.9", holder = "dlib 0.5.3", class = "latest" },
   { holds = "0.8.9", holder = "khronos-egl 6.0.0", class = "latest" },
   { holds = "0.8.9", holder = "wgpu-hal 28.0.1", class = "goes with it" },
   { holds = "0.8.9", holder = "wgpu-hal 29.0.4", class = "goes with it" },
-  { holds = "0.8.9", holder = "wgpu-hal 30.0.1", class = "still needs it", newer = "30.0.2" },
+  { holds = "0.8.9", holder = "wgpu-hal 30.0.2", class = "still needs it", newer = "31.0.1" },
   { holds = "0.8.9", holder = "x11rb 0.13.2", class = "still needs it", newer = "0.14.0" },
 ]
 
@@ -163,13 +155,6 @@ holders = [
 ]
 
 [[duplicate]]
-crate = "r-efi"
-copies = ["5.3.0 from crates.io", "6.0.0 from crates.io"]
-holders = [
-  { holds = "5.3.0", holder = "getrandom 0.3.4", class = "goes with it" },
-]
-
-[[duplicate]]
 crate = "redox_syscall"
 copies = ["0.4.1 from crates.io", "0.5.18 from crates.io", "0.9.5 from crates.io"]
 holders = [
@@ -196,18 +181,15 @@ holders = [
 
 [[duplicate]]
 crate = "syn"
-copies = ["2.0.119 from crates.io", "3.0.9 from crates.io"]
+copies = ["2.0.119 from crates.io", "3.0.10 from crates.io"]
 holders = [
-  { holds = "2.0.119", holder = "jiff-static 0.2.41", class = "drops it", newer = "1.0.3" },
   { holds = "2.0.119", holder = "jni-macros 0.22.4", class = "latest" },
   { holds = "2.0.119", holder = "jni-sys-macros 0.4.1", class = "latest" },
   { holds = "2.0.119", holder = "num_enum_derive 0.7.6", class = "latest" },
-  { holds = "2.0.119", holder = "pin-project-internal 1.1.13", class = "drops it", newer = "1.2.0" },
   { holds = "2.0.119", holder = "thiserror-impl 1.0.69", class = "goes with it" },
-  { holds = "2.0.119", holder = "tracing-attributes 0.1.31", class = "latest" },
   { holds = "2.0.119", holder = "windows-implement 0.60.2", class = "still needs it", newer = "0.101.0" },
   { holds = "2.0.119", holder = "windows-interface 0.59.3", class = "still needs it", newer = "0.101.0" },
-  { holds = "2.0.119", holder = "zerocopy-derive 0.8.63", class = "still needs it", newer = "0.8.66" },
+  { holds = "2.0.119", holder = "zerocopy-derive 0.8.66", class = "latest" },
 ]
 
 [[duplicate]]
@@ -227,13 +209,32 @@ holders = [
 ]
 
 [[duplicate]]
-crate = "windows-sys"
-copies = ["0.52.0 from crates.io", "0.59.0 from crates.io", "0.61.2 from crates.io"]
+crate = "windows-link"
+copies = ["0.101.0 from crates.io", "0.2.1 from crates.io"]
 holders = [
-  { holds = "0.52.0", holder = "ring 0.17.14", class = "latest" },
+  { holds = "0.2.1", holder = "console 0.16.7", class = "latest" },
+  { holds = "0.2.1", holder = "gethostname 1.1.0", class = "latest" },
+  { holds = "0.2.1", holder = "jni 0.22.4", class = "latest" },
+  { holds = "0.2.1", holder = "libloading 0.8.9", class = "goes with it" },
+  { holds = "0.2.1", holder = "libloading 0.9.1", class = "latest" },
+  { holds = "0.2.1", holder = "parking_lot_core 0.9.12", class = "still needs it", newer = "0.10.0" },
+  { holds = "0.2.1", holder = "windows-core 0.62.2", class = "drops it", newer = "0.101.0" },
+  { holds = "0.2.1", holder = "windows-future 0.3.2", class = "drops it", newer = "0.101.0" },
+  { holds = "0.2.1", holder = "windows-numerics 0.3.1", class = "drops it", newer = "0.101.0" },
+  { holds = "0.2.1", holder = "windows-result 0.4.1", class = "drops it", newer = "0.101.0" },
+  { holds = "0.2.1", holder = "windows-strings 0.5.1", class = "drops it", newer = "0.101.0" },
+  { holds = "0.2.1", holder = "windows-sys 0.61.2", class = "goes with it" },
+  { holds = "0.2.1", holder = "windows-threading 0.2.1", class = "drops it", newer = "0.101.0" },
+]
+
+[[duplicate]]
+crate = "windows-sys"
+copies = ["0.101.0 from crates.io", "0.52.0 from crates.io", "0.59.0 from crates.io", "0.61.2 from crates.io"]
+holders = [
   { holds = "0.52.0", holder = "winit 0.30.13", class = "latest" },
-  { holds = "0.59.0", holder = "errno 0.3.14", class = "still needs it", newer = "0.3.15" },
   { holds = "0.59.0", holder = "rustix 0.38.44", class = "goes with it" },
-  { holds = "0.59.0", holder = "rustix 1.1.6", class = "latest" },
-  { holds = "0.59.0", holder = "winapi-util 0.1.11", class = "latest" },
+  { holds = "0.61.2", holder = "cef 156.7.0+156.0.31", class = "still needs it", newer = "158.1.0+158.0.7" },
+  { holds = "0.61.2", holder = "errno 0.3.15", class = "latest" },
+  { holds = "0.61.2", holder = "rustix 1.1.6", class = "latest" },
+  { holds = "0.61.2", holder = "winapi-util 0.1.11", class = "latest" },
 ]
