@@ -2,7 +2,7 @@
 
 Embed Chromium in a `wgpu` application. `welding` drives the Chromium Embedded
 Framework off screen and delivers each frame to the host's own device.
-On the source candidate, hosts can require GPU transfer, require CPU pixels,
+From 0.15.1, hosts can require GPU transfer, require CPU pixels,
 or use the default: try the GPU, then use CPU pixels if that fails.
 Uploading CPU pixels for display still counts as CPU transfer.
 Pass `FrameTransfer` to `WindowsCefProducer::new_with_transfer` or
@@ -51,8 +51,8 @@ Version 0.15.0 targets CEF 154 (`154.5.0+154.0.34`, Chromium
 runtime; CEF 151 binaries are not supported. The migration was qualified on
 Windows (receipts under `../docs/receipts/cef154_windows_20261007/`). The
 historical tables below continue to describe CEF 151, with fresh Mac and Linux
-runtime gates still open for that historical release. The unpublished 0.15.1
-candidate accepts `cef >=154.5.0, <157.0.0` and has rendered with CEF
+runtime gates still open for that historical release. 0.15.1
+accepts `cef >=154.5.0, <157.0.0` and has rendered with CEF
 `156.7.0+156.0.31` on Windows, Apple Silicon and AMD Linux.
 
 ## 0.15.0 (2026-10-17)
@@ -226,7 +226,7 @@ register that foreign state at the HAL boundary; row 30 supports it.
 Some CEF 156 configurations report `DRM_FORMAT_MOD_INVALID`, meaning the
 layout is unspecified. It does **not** mean `DRM_FORMAT_MOD_LINEAR`. On AMD,
 assuming linear produced black tiles across a blue page even though its center
-looked correct. The candidate snapshots the input before CEF reuses it. EGL
+looked correct. 0.15.1 snapshots the input before CEF reuses it. EGL
 reads the actual layout and blits to explicitly described storage. If that
 fails, GBM can map the input and copy packed pixels while it is still valid.
 
@@ -236,7 +236,7 @@ fails, GBM can map the input and copy packed pixels while it is still valid.
 for software paint. `try_acquire_native_frame` returns the owned GPU or CPU
 frame, or an error; `acquire_frame` presents it on the host's wgpu device.
 Hosts using multiple render nodes can set `LinuxFrameOptions::render_node`
-to the node used by Chromium. These changes are not in the published 0.15.0.
+to the node used by Chromium. These changes shipped in 0.15.1, not 0.15.0.
 
 The popup row reads "opens" because it was measured on the AMD machine while
 that refusal was still in force: CEF offered the dropdown and reported its

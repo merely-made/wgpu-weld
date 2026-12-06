@@ -72,15 +72,15 @@ content inside its own pipeline. It is the CEF sibling of
 and [`wgpu-graft`](https://github.com/merely-made/wgpu-graft) (Servo, plus
 the shared `grafting` interop core).
 
-## Status (2026-12-04)
+## Status (2026-12-06)
 
-`welding` 0.15.0 is published on crates.io (MPL-2.0). It refuses CEF's unsafe
+`welding` 0.15.1 is published on crates.io (MPL-2.0). It refuses CEF's unsafe
 native DevTools window on every platform while preserving the supported CDP
 path. Per-platform detail, and the difference between "verified on that
 hardware" and "implemented but not yet run there", is in
 [`welding/README.md`](welding/README.md).
 
-The unpublished 0.15.1 candidate accepts `cef >=154.5.0, <157.0.0`. With CEF
+0.15.1 accepts `cef >=154.5.0, <157.0.0`. With CEF
 `156.7.0+156.0.31`, the sandboxed Windows demo rendered its test page and
 matched all 4,096 sampled pixels. The library tests also ran on an Intel Mac
 (macOS 15.8). These are distinct from the full-frame tearing checks.
@@ -90,12 +90,12 @@ linear. A center-only sample passed on AMD while the full 1280×800 image
 had 30,724 black pixels, 30,722 outside the expected marker. A callback-time
 GPU copy through the driver
 preserved the full page and passed a 90-frame alternating-color test on the
-same machine. The release candidate implements that copy and a CPU fallback;
+same machine. 0.15.1 implements that copy and a CPU fallback;
 both strict modes passed the full-page check on AMD. Removing EGL forced the
 default onto CPU pixels, while GPU-only reported an error as requested.
-These are candidate results, not claims about 0.15.0.
+These results are for 0.15.1, not 0.15.0.
 
-The published 0.15.0 was
+0.15.0 was
 qualified on CEF 154 (`154.5.0+154.0.34`, Chromium `154.0.8037.98`) on Windows,
 with receipts in `docs/receipts/cef154_windows_20261007/`; older CEF 151
 hardware receipts below retain their original scope. The native
@@ -234,8 +234,8 @@ govern every consumer (details in [`welding/README.md`](welding/README.md)):
    through CEF's bootstrap executable and borrows its
    `CefWindowsSandboxContext`; the ordinary executable path rejects that mode.
    The fallback `UnsandboxedTrustedContent` mode is for trusted content.
-3. CEF may repaint its source as soon as the paint callback returns. The
-   candidate snapshots it before returning: a shared D3D texture on Windows,
+3. CEF may repaint its source as soon as the paint callback returns.
+   `welding` snapshots it before returning: a shared D3D texture on Windows,
    a host Metal texture on macOS, or a driver-copied DMA-BUF on Linux.
    Choose `FrameTransfer::GpuOnly` to require GPU transfer, `CpuOnly` to
    require CPU pixels, or the default `PreferGpu` to allow CPU fallback.
@@ -250,10 +250,10 @@ features moves major with it.
 
 ```toml
 [dependencies]
-welding = "0.15.0"
+welding = "0.15.1"
 
 # or pin an older row:
-# welding = { version = "0.15.0", default-features = false, features = ["wgpu-29"] }
+# welding = { version = "0.15.1", default-features = false, features = ["wgpu-29"] }
 ```
 
 ```sh
