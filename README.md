@@ -1,5 +1,75 @@
 # wgpu-weld
 
+Ship Chromium inside a `wgpu` app. The [`welding`](welding/) crate runs the
+Chromium Embedded Framework (CEF) off screen and delivers each painted page as
+a texture on the host's own `wgpu` device. GPU sharing is used where the
+platform allows it and CPU pixels otherwise. Input, navigation, cookies,
+script results, downloads, popups, touch, drag and drop, PDF printing and the
+Chrome DevTools Protocol go back through the same producer. Use it when every
+user should get the same Chromium regardless of platform.
+
+| Platform | GPU frames | CPU frames | Sandbox |
+| --- | --- | --- | --- |
+| Windows | D3D11 copy into a DX12 shared texture | Yes | Via CEF's bootstrap bundle |
+| macOS | IOSurface into Metal | Yes | Chromium sandbox; `.app` bundle with helper |
+| Linux | DMA-BUF into Vulkan, copied by the driver first | Yes | Chromium sandbox |
+
+`welding` 0.15 accepts CEF 154 through 156 and supports `wgpu` 28, 29 and 30
+(default). Without the `cef-runtime` feature it builds with no CEF download.
+
+```toml
+[dependencies]
+welding = { version = "0.15", features = ["cef-runtime"] }
+```
+
+```rust,ignore
+use welding::{
+    CefRuntime, CefRuntimeConfig, CefSandboxMode, CefSurfaceConfig, CefSurfaceProducer,
+    HostWgpuContext, PlatformCefConfig, PlatformCefProducer,
+};
+
+fn main() {
+    let sandbox = CefSandboxMode::default();
+    // CEF re-runs this binary for its helper processes; let those exit here.
+    if let Some(code) = CefRuntime::execute_process_from(cef_path.as_ref(), sandbox).unwrap() {
+        std::process::exit(code);
+    }
+    let runtime = CefRuntime::initialize(CefRuntimeConfig::new(&cef_path, sandbox)).unwrap();
+
+    // Linux and macOS shown; on Windows `new` also takes &host_ctx.
+    let surface = CefSurfaceConfig { initial_url: "https://example.com".into(), ..Default::default() };
+    let mut producer = PlatformCefProducer::new(&runtime, PlatformCefConfig { surface }).unwrap();
+
+    // Each tick:
+    runtime.do_message_loop_work();
+    if let Some(frame) = producer.acquire_frame(&host_ctx).unwrap() {
+        // frame.texture lives on your wgpu device.
+    }
+}
+```
+
+Set the source transfer with `new_with_transfer` (`PreferGpu`, `GpuOnly`,
+`CpuOnly`); strict modes report failure instead of switching. To see a page
+first, run a demo: [See a page](#see-a-page).
+
+## Known limits
+
+- The app must ship the matching CEF runtime, and the binary must hand CEF's
+  helper processes back to CEF at the top of `main`.
+- Sandboxed Windows runs need CEF's bootstrap bundle; the plain executable only
+  supports the unsandboxed mode, which is for trusted content.
+- CEF's native DevTools window is refused on every platform because it crashes
+  off-screen browsers; use the DevTools Protocol API instead.
+- On Linux, CEF buffers are not assumed linear: the driver copies each frame
+  before import, and direct Vulkan import needs `wgpu` 30 and a device from
+  `build_dmabuf_capable_device`. A renderer crash is not reported to the host,
+  and printing is unavailable (CEF expects the app to supply printer UI).
+- Hardware checks run on a private fleet (Windows/NVIDIA, Fedora on Intel and
+  AMD, Intel and Apple Silicon Macs); there is no public CI.
+
+Release-by-release receipts and the parity record are under
+[Status and history](#status-and-history).
+
 ## See a page
 
 From the repository root, use Rust with a native C/C++ toolchain, CMake and
@@ -61,7 +131,7 @@ Platform claims below are limited to named receipts. The private fleet gate is
 invoked with `python3 scripts/ci.py` on Windows, macOS, and Linux; headed GPU
 qualification remains tied to the host and device named in each receipt.
 
----
+## Status and history
 
 Weld Chromium Embedded Framework (CEF) rendered output into wgpu-importable
 GPU textures via CEF's accelerated off-screen rendering. The
