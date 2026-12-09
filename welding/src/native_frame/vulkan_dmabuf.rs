@@ -189,9 +189,11 @@ struct FdIdentity {
 
 fn fd_identity(fd: RawFd) -> Option<FdIdentity> {
     let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
+    // SAFETY: `stat` is a properly aligned local out-parameter for fstat.
     if unsafe { libc::fstat(fd, stat.as_mut_ptr()) } != 0 {
         return None;
     }
+    // SAFETY: fstat returned 0, so it fully initialized `stat`.
     let stat = unsafe { stat.assume_init() };
     Some(FdIdentity {
         device: stat.st_dev,
@@ -227,11 +229,15 @@ fn deduplicated_raw_planes(
                     Some(index) => {
                         raw_fd_indices.push((raw_fd, index));
                         raw_custody.disarm(raw_fd);
+                        // SAFETY: this raw fd duplicates a kernel object already owned in `buffers`, and
+                        // `raw_custody` was disarmed for it, so it is closed exactly once here.
                         unsafe { libc::close(raw_fd) };
                         index
                     },
                     None => {
                         raw_custody.disarm(raw_fd);
+                        // SAFETY: the caller transferred ownership of `raw_fd`, `raw_custody` was disarmed
+                        // for it, and no other `OwnedFd` holds it.
                         let owned = unsafe { OwnedFd::from_raw_fd(raw_fd) };
                         let index = buffers.len();
                         buffers.push(owned);
@@ -278,6 +284,8 @@ impl RawFdCustody {
 impl Drop for RawFdCustody {
     fn drop(&mut self) {
         for raw_fd in &self.raw_fds {
+            // SAFETY: these are the caller-owned fds not yet moved into an `OwnedFd`, so each
+            // is closed exactly once on the error path.
             unsafe {
                 libc::close(*raw_fd);
             }
@@ -305,12 +313,16 @@ mod tests {
 
     fn open_pipe_read_fd() -> OwnedFd {
         let mut fds = [0; 2];
+        // SAFETY: `fds` is a live two-element array, as pipe(2) requires.
         assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+        // SAFETY: `fds[1]` is the write end just created and owned only by this function.
         unsafe { libc::close(fds[1]) };
+        // SAFETY: `fds[0]` is the read end just created and owned only by this function.
         unsafe { OwnedFd::from_raw_fd(fds[0]) }
     }
 
     fn fd_is_closed(fd: RawFd) -> bool {
+        // SAFETY: F_GETFD only queries the descriptor table entry and touches no memory.
         (unsafe { libc::fcntl(fd, libc::F_GETFD) }) == -1
     }
 
@@ -355,6 +367,7 @@ mod tests {
         let fd = open_pipe_read_fd();
         let raw = fd.into_raw_fd();
 
+        // SAFETY: `raw` came from `into_raw_fd`, so this test owns it and hands it over once.
         let image = unsafe {
             DmaBufImage::from_owned_raw_planes(
                 vec![(raw, 0, 16, 8), (raw, 4, 12, 8)],
@@ -382,10 +395,12 @@ mod tests {
     fn shared_kernel_object_planes_use_one_graft_buffer() {
         let _fd_lock = crate::lock_fd_table();
         let first = open_pipe_read_fd();
+        // SAFETY: `first` is a live owned fd; dup returns a new descriptor this test owns.
         let second_raw = unsafe { libc::dup(first.as_raw_fd()) };
         assert!(second_raw >= 0);
         let first_raw = first.into_raw_fd();
 
+        // SAFETY: both raw fds are owned by this test and handed over exactly once.
         let image = unsafe {
             DmaBufImage::from_owned_raw_planes(
                 vec![(first_raw, 0, 16, 8), (second_raw, 4, 12, 8)],
@@ -418,6 +433,8 @@ mod tests {
         let first = open_pipe_read_fd();
         let first_raw = first.into_raw_fd();
 
+        // SAFETY: `first_raw` came from `into_raw_fd` and is handed over once; -1 is the
+        // invalid input this test exercises.
         let result = unsafe {
             DmaBufImage::from_owned_raw_planes(
                 vec![(first_raw, 0, 16, 8), (-1, 0, 16, 8)],
@@ -441,6 +458,8 @@ mod tests {
         let first_raw = first.into_raw_fd();
         let second_raw = second.into_raw_fd();
 
+        // SAFETY: both raw fds came from `into_raw_fd` and are handed over once; -1 is the
+        // invalid input this test exercises.
         let result = unsafe {
             DmaBufImage::from_owned_raw_planes(
                 vec![

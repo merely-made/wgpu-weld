@@ -40,6 +40,9 @@ pub(super) fn import_metal(
         ))
     })?;
 
+    // SAFETY: `io_surface` was checked non-null, and `MetalTextureRef` holds a retained
+    // IOSurfaceRef for the frame's lifetime, so the reference is valid here;
+    // the descriptor matches the frame's checked nonzero size and format.
     let mtl_texture = unsafe {
         let mtl_device =
             crate::wgpu_compat::metal_device(&ctx.device).ok_or(ImportError::BackendMismatch {

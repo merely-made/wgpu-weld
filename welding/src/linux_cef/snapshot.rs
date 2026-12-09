@@ -58,6 +58,8 @@ unsafe impl Send for Device {}
 
 impl Drop for Device {
     fn drop(&mut self) {
+        // SAFETY: `native` came from a successful `weld_copier_new` and is destroyed once,
+        // here, by its only owner.
         unsafe { weld_copier_destroy(self.native.as_ptr()) };
     }
 }
@@ -102,6 +104,8 @@ impl Device {
             .write(true)
             .open(&path)
             .map_err(|e| format!("open {}: {e}", path.display()))?;
+        // SAFETY: `node` is an open render-node fd that `Device` keeps alive alongside the
+        // copier it creates.
         let native = NonNull::new(unsafe { weld_copier_new(node.as_raw_fd()) })
             .ok_or_else(|| format!("GBM could not open {}", path.display()))?;
         Ok(Self {
@@ -299,6 +303,8 @@ impl Source {
         let mut fd = -1;
         let mut stride = 0;
         let error =
+            // SAFETY: `device.native` is a live copier, `self` is the borrowed CEF paint info,
+            // and `fd`/`stride` are live local out-parameters.
             unsafe { weld_snapshot_gpu(device.native.as_ptr(), self, &mut fd, &mut stride) };
         check_copy(error)?;
         if fd < 0 {
@@ -306,6 +312,8 @@ impl Source {
                 "GPU copy returned no file descriptor",
             ));
         }
+        // SAFETY: the copier returned a new dmabuf fd (checked non-negative) whose
+        // ownership passes to this caller.
         let owned = unsafe { OwnedFd::from_raw_fd(fd) };
         let bytes = u64::from(stride) * self.height as u64;
         let plane = DmaBufPlane::new(0, 0, bytes, stride);
@@ -334,9 +342,13 @@ impl Source {
         let mut data = Vec::<u8>::new();
         data.try_reserve_exact(bytes)
             .map_err(|_| ImportError::InvalidFrame("could not allocate CPU frame"))?;
+        // SAFETY: `data` has capacity for `bytes`, exactly width * height * 4, which is
+        // what `weld_snapshot_cpu` writes for this paint info.
         let error = unsafe { weld_snapshot_cpu(device.native.as_ptr(), self, data.as_mut_ptr()) };
         check_copy(error)?;
         // Success initializes exactly width * height packed four-byte pixels.
+        // SAFETY: the copy succeeded, which initializes exactly `bytes` packed pixels within
+        // the reserved capacity.
         unsafe {
             data.set_len(bytes);
         }
@@ -356,6 +368,8 @@ fn check_copy(error: *const c_char) -> Result<(), ImportError> {
     } else {
         // The C boundary returns only static, NUL-terminated error strings.
         Err(ImportError::FrameCopy(
+            // SAFETY: the C boundary returns only static, NUL-terminated error strings, checked
+            // non-null above.
             unsafe { CStr::from_ptr(error) }
                 .to_string_lossy()
                 .into_owned(),

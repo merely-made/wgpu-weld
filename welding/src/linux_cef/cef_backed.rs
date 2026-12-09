@@ -530,9 +530,7 @@ cef::wrap_load_handler! {
                 if !is_main { return; }
                 let url = failed_url.map(|u| u.to_string()).unwrap_or_default();
                 let text = error_text.map(|t| t.to_string()).unwrap_or_default();
-                // Safety: Errorcode wraps cef_errorcode_t which wraps c_int;
-                // both are #[repr(transparent)] around a 4-byte integer.
-                let code: i32 = unsafe { std::mem::transmute(_error_code) };
+                let code = _error_code.get_raw();
                 push_navigation(&self.inner.events,
                     crate::surface::NavigationEvent::LoadError {
                         url,

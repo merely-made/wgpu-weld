@@ -12,6 +12,8 @@
 pub(crate) unsafe fn metal_device(
     device: &wgpu::Device,
 ) -> Option<objc2::rc::Retained<objc2::runtime::ProtocolObject<dyn objc2_metal::MTLDevice>>> {
+    // SAFETY: this function's caller upholds `as_hal`'s contract; the HAL device is only
+    // borrowed to retain its Metal device.
     let hal_device = unsafe { device.as_hal::<wgpu::wgc::api::Metal>() }?;
     #[cfg(all(
         feature = "wgpu-28",
@@ -20,6 +22,8 @@ pub(crate) unsafe fn metal_device(
     ))]
     {
         use foreign_types_shared::ForeignType;
+        // SAFETY: `raw_device()` is a live MTLDevice owned by wgpu; retaining it gives this
+        // result its own strong reference.
         unsafe {
             objc2::rc::Retained::retain(
                 hal_device

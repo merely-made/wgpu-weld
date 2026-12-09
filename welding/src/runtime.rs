@@ -479,6 +479,8 @@ mod cef_backed {
             let library = unsafe { libloading::Library::new(&library_path) }.map_err(|error| {
                 WeldError::SandboxSetup(format!("cannot load {}: {error}", library_path.display()))
             })?;
+            // SAFETY: `library` is CEF's signed sandbox dylib loaded above, and the symbol type
+            // matches the C declaration of `cef_sandbox_initialize`.
             let context = unsafe {
                 let initialize = library
                     .get::<unsafe extern "C" fn(
@@ -537,6 +539,7 @@ mod cef_backed {
                     path: lib_path.display().to_string(),
                 }
             })?;
+            // SAFETY: `c_path` is a NUL-terminated path that outlives the call.
             let ok = unsafe { cef::load_library(Some(&*c_path.as_ptr().cast())) };
             if ok != 1 {
                 return Err(WeldError::CefLoadFailed {
@@ -551,6 +554,7 @@ mod cef_backed {
             let wide = HSTRING::from(cef_path.as_os_str());
             // Ignore failure: if libcef.dll is already in the search path this is
             // a no-op.
+            // SAFETY: `wide` is a NUL-terminated wide string that outlives the call.
             unsafe {
                 let _ = SetDllDirectoryW(&wide);
             }

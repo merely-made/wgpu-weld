@@ -75,6 +75,8 @@ impl FramePoolLease {
         use windows::Win32::Graphics::Direct3D12::ID3D12Resource;
         use windows::core::{IUnknown, Interface};
 
+        // SAFETY: the HAL texture is only borrowed to clone its COM reference, which keeps
+        // the D3D12 resource alive on its own; wgpu's tracking is not touched.
         let raw = unsafe {
             texture
                 .as_hal::<wgpu::wgc::api::Dx12>()
@@ -95,6 +97,8 @@ impl FramePoolLease {
         });
         // SAFETY: the witness has a stable repr(C) layout and static vtable.
         let unknown = unsafe { IUnknown::from_raw(Box::into_raw(witness).cast()) };
+        // SAFETY: `resource` is a live ID3D12Resource, the key is a static GUID and
+        // `unknown` is a valid IUnknown whose reference D3D12 takes over.
         unsafe {
             resource
                 .SetPrivateDataInterface(&ALIAS_KEY, &unknown)
@@ -114,6 +118,8 @@ impl FramePoolLease {
         if value == u64::MAX {
             return Err(ImportError::InvalidFrame("shared fence value exhausted"));
         }
+        // SAFETY: the queue and fence are live COM objects owned by `SharedReleaseFence`;
+        // Signal has no memory preconditions beyond valid interfaces.
         unsafe { self.sync.queue.Signal(&self.sync.d3d12, value) }.map_err(|err| {
             ImportError::Hal(format!("signaling reusable-frame fence failed: {err}"))
         })?;
@@ -127,6 +133,7 @@ impl FramePoolLease {
             PUBLICATION_CANCELED => true,
             PUBLICATION_RELEASED => {
                 let value = self.release_value.load(Ordering::Acquire);
+                // SAFETY: `d3d11_fence` is a live COM reference borrowed for this call.
                 let completed = unsafe { d3d11_fence.GetCompletedValue() };
                 completed != u64::MAX
                     && completed >= value
@@ -156,8 +163,12 @@ unsafe extern "system" fn alias_query(
     if out.is_null() {
         return windows::core::HRESULT(0x80004003u32 as i32);
     }
+    // SAFETY: `out` was checked non-null above and COM requires it to be writable.
     unsafe { *out = std::ptr::null_mut() };
+    // SAFETY: `iid` was checked non-null and COM passes a readable GUID.
     if !iid.is_null() && unsafe { *iid == windows::core::IUnknown::IID } {
+        // SAFETY: `this` is the AliasWitness COM was handed, still alive while COM calls
+        // into it; `out` is non-null and writable.
         unsafe {
             alias_add(this);
             *out = this;
@@ -169,6 +180,8 @@ unsafe extern "system" fn alias_query(
 }
 
 unsafe extern "system" fn alias_add(this: *mut std::ffi::c_void) -> u32 {
+    // SAFETY: COM only calls AddRef with the `this` produced by `Box::into_raw` in
+    // `attach_alias_witness`, which stays allocated while its count is nonzero.
     unsafe {
         (*this.cast::<AliasWitness>())
             .refs
@@ -178,6 +191,7 @@ unsafe extern "system" fn alias_add(this: *mut std::ffi::c_void) -> u32 {
 }
 
 unsafe extern "system" fn alias_release(this: *mut std::ffi::c_void) -> u32 {
+    // SAFETY: as for `alias_add`: `this` is a live AliasWitness while COM holds a reference.
     let remaining = unsafe {
         (*this.cast::<AliasWitness>())
             .refs
@@ -185,6 +199,8 @@ unsafe extern "system" fn alias_release(this: *mut std::ffi::c_void) -> u32 {
             - 1
     };
     if remaining == 0 {
+        // SAFETY: the count reached zero, so this is the last reference to the box leaked in
+        // `attach_alias_witness`; it is reclaimed exactly once.
         let witness = unsafe { Box::from_raw(this.cast::<AliasWitness>()) };
         witness.dropped.store(true, Ordering::Release);
     }
@@ -259,12 +275,15 @@ impl D3d11CallbackFrameCopier {
             ID3D11Texture2D,
         };
         let _copy_guard = crate::callback_lock(&self.copy_gate);
+        // SAFETY: `source_handle` is the shared NT handle CEF lends for this callback and
+        // `device1` is a live ID3D11Device1.
         let source = unsafe {
             self.device1
                 .OpenSharedResource1::<ID3D11Texture2D>(source_handle)
         }
         .map_err(|error| ImportError::D3d11OpenShared(error.to_string()))?;
         let mut source_desc = Default::default();
+        // SAFETY: `source` is a live texture and `source_desc` a valid out-parameter.
         unsafe { source.GetDesc(&mut source_desc) };
         if source_desc.Width != size.width || source_desc.Height != size.height {
             return Err(ImportError::InvalidFrame(
@@ -296,6 +315,8 @@ impl D3d11CallbackFrameCopier {
             desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
             desc.MiscFlags = 0;
             let mut texture = None;
+            // SAFETY: `desc` is a fully initialized staging description, no initial data is
+            // passed, and `texture` is a valid out slot.
             unsafe { self.device.CreateTexture2D(&desc, None, Some(&mut texture)) }.map_err(
                 |error| {
                     ImportError::Hal(format!(
@@ -316,9 +337,13 @@ impl D3d11CallbackFrameCopier {
                 "D3D11 CPU fallback staging texture was not initialized".into(),
             ));
         };
+        // SAFETY: both textures are live on this device with the size and format checked
+        // above; `copy_gate` serializes use of the immediate context.
         unsafe { self.context.CopyResource(&entry.texture, &source) };
         self.flush_and_wait_for_gpu()?;
         let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+        // SAFETY: the staging texture has CPU read access, `mapped` is a valid
+        // out-parameter, and Unmap below always runs.
         unsafe {
             self.context
                 .Map(&entry.texture, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
@@ -348,7 +373,11 @@ impl D3d11CallbackFrameCopier {
             data.try_reserve_exact(byte_len)
                 .map_err(|_| ImportError::Hal("CPU fallback pixel allocation failed".into()))?;
             for row in 0..size.height as usize {
+                // SAFETY: `row < height` and the mapping was checked to span
+                // `row_pitch * (height - 1) + row_bytes`, so the offset stays inside it.
                 let start = unsafe { mapped.pData.cast::<u8>().add(row * row_pitch) };
+                // SAFETY: these `row_bytes` bytes lie inside the mapped subresource, which stays
+                // mapped until Unmap below; the slice is copied out immediately.
                 data.extend_from_slice(unsafe { std::slice::from_raw_parts(start, row_bytes) });
             }
             Ok(crate::native_frame::CpuBitmap {
@@ -358,6 +387,7 @@ impl D3d11CallbackFrameCopier {
                 generation,
             })
         })();
+        // SAFETY: the staging texture was mapped above and no slice into it outlives this call.
         unsafe { self.context.Unmap(&entry.texture, 0) };
         result
     }
@@ -398,6 +428,8 @@ impl D3d11CallbackFrameCopier {
             core::{Interface, PCWSTR},
         };
 
+        // SAFETY: `source_handle` is the shared NT handle CEF lends for this callback and
+        // `device1` is a live ID3D11Device1.
         let source = unsafe {
             self.device1
                 .OpenSharedResource1::<ID3D11Texture2D>(source_handle)
@@ -418,6 +450,7 @@ impl D3d11CallbackFrameCopier {
             index
         } else if pool.len() < DESTINATION_POOL_CAPACITY {
             let mut desc = Default::default();
+            // SAFETY: `source` is a live texture and `desc` a valid out-parameter.
             unsafe { source.GetDesc(&mut desc) };
             desc.Usage = D3D11_USAGE_DEFAULT;
             desc.BindFlags = (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32;
@@ -425,6 +458,8 @@ impl D3d11CallbackFrameCopier {
             desc.MiscFlags = (D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX.0
                 | D3D11_RESOURCE_MISC_SHARED_NTHANDLE.0) as u32;
             let mut target = None;
+            // SAFETY: `desc` is initialized from the source description with shared NT-handle
+            // flags, no initial data is passed, and `target` is a valid out slot.
             unsafe { self.device.CreateTexture2D(&desc, None, Some(&mut target)) }.map_err(
                 |err| ImportError::Hal(format!("D3D11 pool texture creation failed: {err}")),
             )?;
@@ -435,10 +470,13 @@ impl D3d11CallbackFrameCopier {
                 .cast::<IDXGIResource1>()
                 .map_err(|err| ImportError::Hal(format!("IDXGIResource1 cast failed: {err}")))?;
             let shared =
+                // SAFETY: the resource was created with SHARED_NTHANDLE; default security and a
+                // null name are permitted.
                 unsafe { target_resource.CreateSharedHandle(None, GENERIC_ALL.0, PCWSTR::null()) }
                     .map_err(|err| {
                         ImportError::Hal(format!("DXGI CreateSharedHandle failed: {err}"))
                     })?;
+            // SAFETY: CreateSharedHandle returned a fresh handle that this slot now owns alone.
             let handle = unsafe { std::os::windows::io::OwnedHandle::from_raw_handle(shared.0) };
             pool.push(DestinationSlot {
                 texture: target,
@@ -456,6 +494,7 @@ impl D3d11CallbackFrameCopier {
         let slot = &mut pool[index];
         if slot.size != size || slot.format != format {
             let mut desc = Default::default();
+            // SAFETY: `source` is a live texture and `desc` a valid out-parameter.
             unsafe { source.GetDesc(&mut desc) };
             desc.Width = size.width;
             desc.Height = size.height;
@@ -471,6 +510,8 @@ impl D3d11CallbackFrameCopier {
             desc.MiscFlags = (D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX.0
                 | D3D11_RESOURCE_MISC_SHARED_NTHANDLE.0) as u32;
             let mut target = None;
+            // SAFETY: `desc` is fully initialized with shared NT-handle flags, no initial data
+            // is passed, and `target` is a valid out slot.
             unsafe { self.device.CreateTexture2D(&desc, None, Some(&mut target)) }.map_err(
                 |err| {
                     ImportError::Hal(format!("D3D11 resized pool texture creation failed: {err}"))
@@ -483,11 +524,14 @@ impl D3d11CallbackFrameCopier {
                 .cast::<IDXGIResource1>()
                 .map_err(|err| ImportError::Hal(format!("IDXGIResource1 cast failed: {err}")))?;
             let shared =
+                // SAFETY: the resource was created with SHARED_NTHANDLE; default security and a
+                // null name are permitted.
                 unsafe { target_resource.CreateSharedHandle(None, GENERIC_ALL.0, PCWSTR::null()) }
                     .map_err(|err| {
                         ImportError::Hal(format!("DXGI CreateSharedHandle failed: {err}"))
                     })?;
             slot.texture = target;
+            // SAFETY: CreateSharedHandle returned a fresh handle; assigning drops the old one.
             slot.handle = unsafe { std::os::windows::io::OwnedHandle::from_raw_handle(shared.0) };
             slot.size = size;
             slot.format = format;
@@ -497,11 +541,16 @@ impl D3d11CallbackFrameCopier {
             .texture
             .cast::<IDXGIKeyedMutex>()
             .map_err(|err| ImportError::Hal(format!("IDXGIKeyedMutex cast failed: {err}")))?;
+        // SAFETY: the slot texture was created with SHARED_KEYEDMUTEX and key 0 is the
+        // producer's key; the timeout bounds the wait.
         unsafe { target_mutex.AcquireSync(0, 500) }.map_err(|err| {
             ImportError::Hal(format!("IDXGIKeyedMutex AcquireSync failed: {err}"))
         })?;
+        // SAFETY: source and slot are live textures on this device and the slot's keyed
+        // mutex is held; the slot was sized from the callback's metadata.
         unsafe { self.context.CopyResource(&slot.texture, &source) };
         let copy_result = self.flush_and_wait_for_gpu();
+        // SAFETY: releases the key 0 acquired above on the same keyed mutex.
         let release_result = unsafe { target_mutex.ReleaseSync(0) }
             .map_err(|err| ImportError::Hal(format!("IDXGIKeyedMutex ReleaseSync failed: {err}")));
         copy_result?;

@@ -28,6 +28,8 @@ impl IoSurfaceReadGuard {
             return 0;
         }
         self.locked = false;
+        // SAFETY: the guard was built from a live IOSurface locked by this code; the
+        // `locked` flag makes this the single matching read-only unlock.
         unsafe {
             (*self.surface).unlock(
                 objc2_io_surface::IOSurfaceLockOptions::ReadOnly,
@@ -63,6 +65,8 @@ fn copy_iosurface_to_cpu(
             "CEF IOSurface CPU fallback supports RGBA8/BGRA8",
         ));
     }
+    // SAFETY: CEF lends `raw` as a live, non-null IOSurfaceRef for the duration of this
+    // paint callback, and the reference does not escape it.
     let surface = unsafe { &*(raw.cast::<IOSurfaceRef>()) };
     if surface.width() != size.width as usize || surface.height() != size.height as usize {
         return Err(crate::native_frame::ImportError::InvalidFrame(
@@ -87,6 +91,8 @@ fn copy_iosurface_to_cpu(
             "CEF IOSurface stride or allocation is too small",
         ));
     }
+    // SAFETY: `surface` is the live IOSurface above; the guard below pairs this lock
+    // with exactly one unlock.
     let status = unsafe { surface.lock(IOSurfaceLockOptions::ReadOnly, std::ptr::null_mut()) };
     if status != 0 {
         return Err(crate::native_frame::ImportError::Hal(format!(
@@ -100,6 +106,7 @@ fn copy_iosurface_to_cpu(
     unsafe extern "C-unwind" {
         fn IOSurfaceGetBaseAddress(surface: &IOSurfaceRef) -> Option<std::ptr::NonNull<c_void>>;
     }
+    // SAFETY: `surface` is live and locked read-only, so its base address is stable.
     let Some(base) = (unsafe { IOSurfaceGetBaseAddress(surface) }) else {
         return Err(crate::native_frame::ImportError::InvalidFrame(
             "CEF IOSurface has no CPU-visible base address",
@@ -118,7 +125,11 @@ fn copy_iosurface_to_cpu(
         )
     })?;
     for row in 0..size.height as usize {
+        // SAFETY: `row < height` and the allocation was checked to cover
+        // `stride * (height - 1) + row_bytes`, so the offset stays inside it.
         let start = unsafe { base.as_ptr().cast::<u8>().add(row * stride) };
+        // SAFETY: these `row_bytes` bytes lie inside the locked surface, which stays locked
+        // until `guard.unlock()`; the slice is copied out immediately.
         data.extend_from_slice(unsafe { std::slice::from_raw_parts(start, row_bytes) });
     }
     let unlock_status = guard.unlock();
@@ -157,7 +168,11 @@ fn snapshot_iosurface(
     unsafe extern "C" {
         fn CFRetain(cf: *const c_void) -> *const c_void;
     }
+    // SAFETY: `io_surface` is CEF's live IOSurfaceRef for this callback; the retain is
+    // balanced by `MetalTextureRef`'s release when it drops.
     unsafe { CFRetain(io_surface) };
+    // SAFETY: the surface was retained just above for this frame, which now owns that
+    // reference.
     let source = unsafe {
         crate::native_frame::MetalTextureRef::from_retained_raw_io_surface(
             io_surface as *mut c_void,
@@ -300,6 +315,8 @@ cef::wrap_render_handler! {
                     };
                     slot.next_generation()
                 };
+                // SAFETY: CEF's OnPaint contract gives `buffer` as the complete packed BGRA image
+                // for `width` x `height`, valid for this callback.
                 let bitmap = unsafe {
                     crate::native_frame::CpuBitmap::from_cef_paint(buffer, width, height, generation)
                 };
@@ -895,9 +912,7 @@ cef::wrap_load_handler! {
                 if !is_main { return; }
                 let url = failed_url.map(|u| u.to_string()).unwrap_or_default();
                 let text = error_text.map(|t| t.to_string()).unwrap_or_default();
-                // Safety: Errorcode wraps cef_errorcode_t which wraps c_int;
-                // both are #[repr(transparent)] around a 4-byte integer.
-                let code: i32 = unsafe { std::mem::transmute(_error_code) };
+                let code = _error_code.get_raw();
                 push_navigation(
                     &self.inner.events,
                     crate::surface::NavigationEvent::LoadError {

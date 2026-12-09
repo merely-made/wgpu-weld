@@ -77,6 +77,8 @@ cef::wrap_render_handler! {
                     return;
                 }
                 let generation = self.handler.next_generation.fetch_add(1, Ordering::Relaxed) + 1;
+                // SAFETY: CEF's OnPaint contract gives `buffer` as the complete packed BGRA image
+                // for `width` x `height`, valid for this callback.
                 let bitmap = unsafe {
                     crate::native_frame::CpuBitmap::from_cef_paint(
                         buffer,
@@ -762,9 +764,7 @@ cef::wrap_load_handler! {
                 if !is_main { return; }
                 let url = failed_url.map(|u| u.to_string()).unwrap_or_default();
                 let text = error_text.map(|t| t.to_string()).unwrap_or_default();
-                // Safety: Errorcode wraps cef_errorcode_t which wraps c_int;
-                // both are #[repr(transparent)] around a 4-byte integer.
-                let code: i32 = unsafe { std::mem::transmute(_error_code) };
+                let code = _error_code.get_raw();
                 self.inner.events.push(CefSurfaceEvent::Navigation(
                     crate::surface::NavigationEvent::LoadError {
                         url,

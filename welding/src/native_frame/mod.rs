@@ -27,6 +27,7 @@ pub enum InteropBackend {
 
 impl InteropBackend {
     pub fn detect(device: &wgpu::Device) -> Self {
+        // SAFETY: `as_hal` is only probed for `is_some()`; no HAL object escapes this block.
         unsafe {
             #[cfg(any(target_os = "linux", target_os = "android", target_os = "windows"))]
             if device.as_hal::<wgpu::wgc::api::Vulkan>().is_some() {
@@ -241,6 +242,8 @@ impl Dx12SharedTexture {
             return Err(ImportError::InvalidFrame("D3D shared handle is invalid"));
         }
         Self::from_owned_handle(
+            // SAFETY: the caller's contract for this function says `handle` is a valid owned
+            // Win32 handle, checked non-invalid above; ownership moves into the frame.
             unsafe { std::os::windows::io::OwnedHandle::from_raw_handle(handle) },
             size,
             format,
@@ -531,6 +534,8 @@ impl CpuBitmap {
         let mut data = Vec::new();
         data.try_reserve_exact(bytes)
             .map_err(|_| ImportError::InvalidFrame("could not allocate CEF bitmap"))?;
+        // SAFETY: the caller's contract says `buffer` points at the complete OnPaint image,
+        // which is `bytes` long for these checked dimensions and is copied immediately.
         data.extend_from_slice(unsafe { std::slice::from_raw_parts(buffer, bytes) });
         Ok(Self {
             data,
@@ -849,8 +854,11 @@ mod tests {
             System::Threading::GetCurrentProcess,
         };
 
+        // SAFETY: GetCurrentProcess returns a pseudo-handle and has no preconditions.
         let process = unsafe { GetCurrentProcess() };
         let mut duplicated = HANDLE::default();
+        // SAFETY: the source and target are this process's pseudo-handle and `duplicated`
+        // is a live local out-parameter.
         unsafe {
             DuplicateHandle(
                 process,
@@ -864,6 +872,7 @@ mod tests {
         }
         .expect("duplicating a process handle should work");
 
+        // SAFETY: `duplicated` is a fresh handle owned only by this test, handed over once.
         let frame = unsafe {
             Dx12SharedTexture::from_owned_raw_handle(
                 duplicated.0,
@@ -879,11 +888,14 @@ mod tests {
         let raw = HANDLE(owned.as_raw_handle());
 
         let mut flags = 0;
+        // SAFETY: `raw` names a handle still owned by `owned`, and `flags` is a live local.
         unsafe { GetHandleInformation(raw, &mut flags) }.expect("owned handle should remain live");
 
         drop(owned);
 
         assert!(
+            // SAFETY: GetHandleInformation only reads the handle table; probing the closed value
+            // is the test's point and `flags` is a live local.
             unsafe { GetHandleInformation(raw, &mut flags) }.is_err(),
             "dropping the OwnedHandle should close exactly one transferred handle"
         );
