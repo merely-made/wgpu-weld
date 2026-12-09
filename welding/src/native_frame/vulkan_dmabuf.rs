@@ -61,6 +61,7 @@ impl DmaBufImage {
     /// handoff. After this call, ownership belongs to the returned
     /// `DmaBufImage`, or all accepted descriptors are closed if construction
     /// fails.
+    #[deprecated(note = "adopt the descriptors as `OwnedFd`s and use `from_owned_buffers`")]
     pub unsafe fn from_owned_raw_planes(
         raw_planes: Vec<(RawFd, u64, u64, u32)>,
         size: PhysicalSize<u32>,
@@ -362,6 +363,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(deprecated)] // covers the raw-descriptor constructor's custody
     fn repeated_raw_fd_planes_keep_one_owner_until_image_drop() {
         let _fd_lock = crate::lock_fd_table();
         let fd = open_pipe_read_fd();
@@ -392,6 +394,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(deprecated)] // covers the raw-descriptor constructor's custody
     fn shared_kernel_object_planes_use_one_graft_buffer() {
         let _fd_lock = crate::lock_fd_table();
         let first = open_pipe_read_fd();
@@ -428,6 +431,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(deprecated)] // covers the raw-descriptor constructor's custody
     fn raw_constructor_failure_closes_accepted_buffers() {
         let _fd_lock = crate::lock_fd_table();
         let first = open_pipe_read_fd();
@@ -451,6 +455,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(deprecated)] // covers the raw-descriptor constructor's custody
     fn raw_constructor_error_closes_later_unprocessed_fds() {
         let _fd_lock = crate::lock_fd_table();
         let first = open_pipe_read_fd();

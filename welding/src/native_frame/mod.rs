@@ -228,6 +228,7 @@ impl Dx12SharedTexture {
     /// `handle` must be a valid, owned Win32 handle to a shared D3D texture.
     /// After this call succeeds, this frame owns the handle and will close it
     /// unless it is moved through `into_owned_handle` or `into_raw_handle`.
+    #[deprecated(note = "adopt the handle as an `OwnedHandle` and use `from_owned_handle`")]
     #[cfg(windows)]
     pub unsafe fn from_owned_raw_handle(
         handle: *mut std::os::raw::c_void,
@@ -873,14 +874,17 @@ mod tests {
         .expect("duplicating a process handle should work");
 
         // SAFETY: `duplicated` is a fresh handle owned only by this test, handed over once.
-        let frame = unsafe {
-            Dx12SharedTexture::from_owned_raw_handle(
+        let owned = unsafe {
+            <std::os::windows::io::OwnedHandle as std::os::windows::io::FromRawHandle>::from_raw_handle(
                 duplicated.0,
-                PhysicalSize::new(10, 10),
-                wgpu::TextureFormat::Bgra8Unorm,
-                1,
             )
-        }
+        };
+        let frame = Dx12SharedTexture::from_owned_handle(
+            owned,
+            PhysicalSize::new(10, 10),
+            wgpu::TextureFormat::Bgra8Unorm,
+            1,
+        )
         .expect("duplicated handle should become a frame");
         let owned = frame
             .into_owned_handle()
