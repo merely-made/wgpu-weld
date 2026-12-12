@@ -1,0 +1,298 @@
+{
+ "moved": "2026-12-12",
+ "from": "docs/receipts",
+ "to": "Code/testing/wgpu-weld/receipts",
+ "last_commit_with_files": "4b5030ce648bab049cfa556fcdc3adfbcf69eb75",
+ "file_count": 48,
+ "total_bytes": 1067247,
+ "files": [
+  {
+   "path": "cef154_windows_20261007/.gitattributes",
+   "bytes": 95,
+   "sha256": "1eaddd7a4ddbc5109d7d3a01befaf666fc671466c6d4fc3d715d3ccb10496099",
+   "git_blob": "3d7e97c5ed976405c8c638f354d194244ef8c2c9"
+  },
+  {
+   "path": "cef154_windows_20261007/artifact-manifest.json",
+   "bytes": 4507,
+   "sha256": "a0359a73312d433450efb7c895440a0950971fc9e22d4bca3903ee8593a77df6",
+   "git_blob": "9f178637814caa897079c178a74e0f83c457fa3f"
+  },
+  {
+   "path": "cef154_windows_20261007/build.result.json",
+   "bytes": 755,
+   "sha256": "8552d622b12382a6da7fb306a227d88dd4e2912a1fe928d6d82d4f2703cf8cd7",
+   "git_blob": "4892d1d24a8e3a90d99930b3dfb65fa735edd329"
+  },
+  {
+   "path": "cef154_windows_20261007/build.stderr.log",
+   "bytes": 4939,
+   "sha256": "99db79bdd71c6422caaf58c65b8e2816f3f27d8add6bbcd72e4f5b06fc331453",
+   "git_blob": "a339b36d71fb46b02d78b8ee7f4782e24f644aae"
+  },
+  {
+   "path": "cef154_windows_20261007/build.stdout.log",
+   "bytes": 0,
+   "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "git_blob": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"
+  },
+  {
+   "path": "cef154_windows_20261007/bundle.result.json",
+   "bytes": 925,
+   "sha256": "ddf59549d50ab226b17ec347c0eddd8454c6e541ffe3bf3871aa9b45f0d06dc3",
+   "git_blob": "89799416b3683af387ea458ab18afe63bacfa7f6"
+  },
+  {
+   "path": "cef154_windows_20261007/bundle.stderr.log",
+   "bytes": 653,
+   "sha256": "52e3e53b4a780b655ca95f4cca784830b3d0c9a6964a00c1bae1de0c11a3bf9f",
+   "git_blob": "5953f2c198cf65ab5309b7bbc20ef47e8d1b8c88"
+  },
+  {
+   "path": "cef154_windows_20261007/bundle.stdout.log",
+   "bytes": 70,
+   "sha256": "fbd6a363199f1fee87c62a4b3877b8478d8fb2c8f913e359f9fb1fe1b88286ce",
+   "git_blob": "d04e7d8e41caedd8be21f794dbab21fe0c8ef0d8"
+  },
+  {
+   "path": "cef154_windows_20261007/cargo-gate.ps1",
+   "bytes": 2914,
+   "sha256": "738348c5201416c73a177b03025cc1c7b3c0bb03d920cce76ad83b7ecdbff751",
+   "git_blob": "dbbf6534361cb8b446c8ca6c00b22d262e309d13"
+  },
+  {
+   "path": "cef154_windows_20261007/cef-dll-sys-registry.json",
+   "bytes": 232017,
+   "sha256": "dd747e7309f3ae4993b8e10debc3983580278571dca84817761fb42ab2c39788",
+   "git_blob": "83710ca2e6b913facefafeab9915a46b38a79558"
+  },
+  {
+   "path": "cef154_windows_20261007/cef-registry.json",
+   "bytes": 248870,
+   "sha256": "5bbdadc5ff720d8f21745448a35bc8b81208369031116ac9ea08d5bf9b8b09d8",
+   "git_blob": "0bf53a7062a2e0d541533ddd49a8a6f7bbd790b9"
+  },
+  {
+   "path": "cef154_windows_20261007/cef-sdk-release.json",
+   "bytes": 2115,
+   "sha256": "c44e372f67d34b331d881310ad03dbbed8c457b000f2d66b1dac2662c96675a5",
+   "git_blob": "bf26ea84ba46f1844b7d4eca88983b9a9c723854"
+  },
+  {
+   "path": "cef154_windows_20261007/check-flattened-sdk.result.json",
+   "bytes": 768,
+   "sha256": "65ed6bf3d7aa12ce2c1651d12b56fd76e5fa3ec2a91cdadc00ec8212530f3e06",
+   "git_blob": "8e02dc120f0f8854e6c382276d3042a6b58794ac"
+  },
+  {
+   "path": "cef154_windows_20261007/check-flattened-sdk.stderr.log",
+   "bytes": 2577,
+   "sha256": "a6d8a1d08aded0c46fa7bf01a532e79c07e2cf7c07c757bdf070e074d806149c",
+   "git_blob": "d3193c3b96ea8d32857fb2420966b733e7a5c39b"
+  },
+  {
+   "path": "cef154_windows_20261007/check-flattened-sdk.stdout.log",
+   "bytes": 0,
+   "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "git_blob": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"
+  },
+  {
+   "path": "cef154_windows_20261007/check-windows.result.json",
+   "bytes": 854,
+   "sha256": "a465c34236a862412702ca123569b999da70463db92b82e109116be472eb2936",
+   "git_blob": "bf520e57549b6c5bee041d35899a03cca0431fcd"
+  },
+  {
+   "path": "cef154_windows_20261007/check-windows.stderr.log",
+   "bytes": 233,
+   "sha256": "14ac36a157330a6326d957cc34b96b2f19a7ac88c00160d510c6891f26104a1d",
+   "git_blob": "a15024c6bd9910dd6b6049be61c124922f74df8e"
+  },
+  {
+   "path": "cef154_windows_20261007/check-windows.stdout.log",
+   "bytes": 0,
+   "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "git_blob": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"
+  },
+  {
+   "path": "cef154_windows_20261007/check.result.json",
+   "bytes": 769,
+   "sha256": "7c14346a5069cc78e119a43f043f00487705664c7cdef24a988974789148a20f",
+   "git_blob": "15ba4edda5fa287e8dc0a4589cc3abe25dd846bf"
+  },
+  {
+   "path": "cef154_windows_20261007/check.stderr.log",
+   "bytes": 5901,
+   "sha256": "1cd808bc1fdbd8d70a2071c45f332cd612c2a9f63aa133f0ad659cd7cea6285e",
+   "git_blob": "0986861eaf6ce21277aa00e8043da9c8125bb024"
+  },
+  {
+   "path": "cef154_windows_20261007/check.stdout.log",
+   "bytes": 0,
+   "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "git_blob": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"
+  },
+  {
+   "path": "cef154_windows_20261007/current-source-urls.txt",
+   "bytes": 410,
+   "sha256": "82aab3cee6cc0f6b0e54799a8fffd310cf7ff381e7dff81fa84a967bd4378d9a",
+   "git_blob": "a8e5c4fc144f55cd97f32bfabbaee3c0d658267a"
+  },
+  {
+   "path": "cef154_windows_20261007/handler-signature-diff.json",
+   "bytes": 2,
+   "sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+   "git_blob": "0637a088a01e8ddab3bf3fa98dbe804cbde1a0dc"
+  },
+  {
+   "path": "cef154_windows_20261007/lock-comparison.json",
+   "bytes": 4154,
+   "sha256": "e382ff7b25d702dbf795a81708a85283e177d159a84d09405334681a23a0ae61",
+   "git_blob": "7aa8b484523142b75c81f8a4833fc379a69ef2b1"
+  },
+  {
+   "path": "cef154_windows_20261007/native-pixel-client/process-result.json",
+   "bytes": 2700,
+   "sha256": "c4f640221e981ab14c0c8ec2da3826fbaf6c98f6eacc08ad7749fad2d1bd743d",
+   "git_blob": "a9a2fdec2dfddeb4af6f595ace566cc74a1fa9bd"
+  },
+  {
+   "path": "cef154_windows_20261007/native-pixel-client/stderr.log",
+   "bytes": 2650,
+   "sha256": "6bd217bdca21de13137083fce4493d170a011f369a33c8210cd64dd0f8d0ea63",
+   "git_blob": "b5ffabffc2b42e3ec115e16f773603d2dc48bd9f"
+  },
+  {
+   "path": "cef154_windows_20261007/native-pixel-client/stdout.log",
+   "bytes": 0,
+   "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "git_blob": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"
+  },
+  {
+   "path": "cef154_windows_20261007/native-pixel.ps1",
+   "bytes": 4582,
+   "sha256": "207eb19d49d6f6c13a61336b42e39e08a5c0d838aaa3663970605ca0af5a0822",
+   "git_blob": "a2bcd209cc3b63bf1e503754bcef2c7dc5585ebb"
+  },
+  {
+   "path": "cef154_windows_20261007/native-pixel/process-result.json",
+   "bytes": 2197,
+   "sha256": "7a9ac5fef046a6eee4c9f7cbd5d206779b2659e5cf7c0305ba1de7655f9bf0a9",
+   "git_blob": "8c77870a5e8b412315afed28873d2e180cf3de96"
+  },
+  {
+   "path": "cef154_windows_20261007/native-pixel/stderr.log",
+   "bytes": 2650,
+   "sha256": "b721ff88419f0040328bc09f46b49dd2b4ced3c5ec282466b23c2e030c300447",
+   "git_blob": "9f7c8809505b24d906da4e474f2cf6b85ed33ffa"
+  },
+  {
+   "path": "cef154_windows_20261007/native-pixel/stdout.log",
+   "bytes": 0,
+   "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "git_blob": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"
+  },
+  {
+   "path": "cef154_windows_20261007/qualification.json",
+   "bytes": 5439,
+   "sha256": "fb0a2949d436839f4650f852aee72546c06e8e4aa390e859e8d1f23334aefa11",
+   "git_blob": "27df02a77ee270a212eb62885bd68eaff5c9f7e1"
+  },
+  {
+   "path": "cef154_windows_20261007/registry-source-urls.txt",
+   "bytes": 82,
+   "sha256": "3847ca6589fa1392582bf5a6eebd9166f78c06420ac06a9a4637edbedafda2b6",
+   "git_blob": "d1708094ab933994eb30f787c7d02f221cadd7cd"
+  },
+  {
+   "path": "cef154_windows_20261007/sdk-libcef.json",
+   "bytes": 316,
+   "sha256": "db6dbd6d9d2516a91c96fb6e1c99bd9556ca4ce9fd00a7ba2197250a1ae1b937",
+   "git_blob": "39ac91aaf79537af01996932711e3d72aee627ed"
+  },
+  {
+   "path": "cef154_windows_20261007/sdk-sha256.json",
+   "bytes": 258,
+   "sha256": "539b3b625512124fd4bd1e099500d8010fcf777af75f45c85d63b0a0e15b95d2",
+   "git_blob": "6da0fe39d4bb025623a9c6da09e6ce4a542eef22"
+  },
+  {
+   "path": "cef154_windows_20261007/sdk-staging.json",
+   "bytes": 447,
+   "sha256": "932a52bd4cd6891c4471245ecd321ba68665b075f9b4208d87277da8dfc25ab5",
+   "git_blob": "35ac3f17c80a004b5fa715de9a1327f4dac1cda7"
+  },
+  {
+   "path": "cef154_windows_20261007/source-before-gates.json",
+   "bytes": 5989,
+   "sha256": "5a4b0cfb35f322d740c82f8b34a6387caddef4866ddc573c6d6d16ac5ce54b65",
+   "git_blob": "516d6d191ea91555ea4b73a9457aea5d5db28bc3"
+  },
+  {
+   "path": "cef154_windows_20261007/source-before-native-client.json",
+   "bytes": 6343,
+   "sha256": "e43c50e4f5db4f5a2aa8befe04c8de05ae382c35db7655df94434f466d7322c6",
+   "git_blob": "fa85b385f8c3737fa03e86acb2e623eb9e99fe02"
+  },
+  {
+   "path": "cef154_windows_20261007/source-before-native.json",
+   "bytes": 6343,
+   "sha256": "aa7ef9b3cd06505e4be0e4d93f284bd471b3aee0574a8d46b0b4a81425c7627a",
+   "git_blob": "d0c8b739ae56671b86ea2819861727d53bd87ceb"
+  },
+  {
+   "path": "cef154_windows_20261007/source-inputs-native-pixel-client.zip",
+   "bytes": 250149,
+   "sha256": "53f5699ffa3ff97dd019b5928550bd38cb85e956c7f3f5135a0b6b9168188b6c",
+   "git_blob": "03502be3f86cd487537a203f3b43fedbd1fbb117"
+  },
+  {
+   "path": "cef154_windows_20261007/source-inputs-native-pixel.zip",
+   "bytes": 250037,
+   "sha256": "cc2e146b4bb4e51d757572f69a2a12e518edace411176ffdb7cb5890fcb73adf",
+   "git_blob": "17d662dca86c843c7a4b08779fd03e5735d6f457"
+  },
+  {
+   "path": "cef154_windows_20261007/test.result.json",
+   "bytes": 850,
+   "sha256": "24adcdc19b8d2481f4863e00f1a6a12cbefdbe689eda7acd421d6f5596a26499",
+   "git_blob": "90c6c0aab15577fbed85584baee555b7f299fa83"
+  },
+  {
+   "path": "cef154_windows_20261007/test.stderr.log",
+   "bytes": 4242,
+   "sha256": "19a7f6090c468e729f759664796f69df18e557645c130c746c5726d36480b001",
+   "git_blob": "2b3660a7b873edc5ef516df8bd4d6dc917f47a02"
+  },
+  {
+   "path": "cef154_windows_20261007/test.stdout.log",
+   "bytes": 4259,
+   "sha256": "b011159bace619df45ef9b840a709831478623cf750eff4098ae49e3269be6e7",
+   "git_blob": "15d9343db5ae7b6ab912413868d67b5c8193d23f"
+  },
+  {
+   "path": "cef154_windows_20261007/update.result.json",
+   "bytes": 741,
+   "sha256": "7e278cf0f8a8aa031077af33919190de2e68102004491eef963e25c5bfcf1570",
+   "git_blob": "6a9c0a9dc74106c30d3a2bd0a2c6a06937b365a5"
+  },
+  {
+   "path": "cef154_windows_20261007/update.stderr.log",
+   "bytes": 314,
+   "sha256": "66d897483aebe7c4940d1bc7f74bc575a867cd01f0aa0316aa2dc185b1aabac0",
+   "git_blob": "32cc3aca3a6fd86f0d385a8a700415eddff1d456"
+  },
+  {
+   "path": "cef154_windows_20261007/update.stdout.log",
+   "bytes": 0,
+   "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "git_blob": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"
+  },
+  {
+   "path": "rustfmt_20261006/qualification.json",
+   "bytes": 3131,
+   "sha256": "11555002e888ce52f303ddfb5233bb660536e2536935ad2f7ef75a2c0c5e3a5a",
+   "git_blob": "e771ba858190b9cf792291355e39f491ae8c87c1"
+  }
+ ]
+}

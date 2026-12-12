@@ -45,6 +45,14 @@ complete) and the
 (cross-lane capability matrix and the W1-W10 evidence record). Receipts for the
 active plan go to `archive_docs/receipts/2026-11-01_producer_gates_plan_receipts.md`.
 
+## Moved receipts
+
+The `docs/receipts/` folders moved to `Code/testing/wgpu-weld/receipts/` on 2026-12-12
+(Mark's ruling: run evidence stays out of the public tree). The
+[index](archive_docs/receipts/moved_receipts.json) lists every file with its
+size, sha256 and git blob. Links into them are permalinks to `4b5030c`, the last
+commit that holds them; archived plans keep the old paths.
+
 ## Maintainer-owned description
 
 [PROJECT_DESCRIPTION.md](PROJECT_DESCRIPTION.md) is the maintainer-owned

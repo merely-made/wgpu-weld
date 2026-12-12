@@ -97,7 +97,7 @@ These results are for 0.15.1, not 0.15.0.
 
 0.15.0 was
 qualified on CEF 154 (`154.5.0+154.0.34`, Chromium `154.0.8037.98`) on Windows,
-with receipts in `docs/receipts/cef154_windows_20261007/`; older CEF 151
+with [receipts](https://github.com/merely-made/wgpu-weld/tree/4b5030ce648bab049cfa556fcdc3adfbcf69eb75/docs/receipts/cef154_windows_20261007); older CEF 151
 hardware receipts below retain their original scope. The native
 DevTools-window refusal and sandbox policy remain unchanged.
 

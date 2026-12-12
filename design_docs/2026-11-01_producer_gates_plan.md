@@ -291,9 +291,8 @@ Each lands with its probe field and pin test.
   `welding/README.md:77-79` describe CI jobs that no longer exist. Done when each
   statement matches the code and receipts (the Cargo comment follows the Graft
   train; the READMEs follow P4).
-- **Receipts location.** The CEF 154 Windows receipts sit in
-  `docs/receipts/cef154_windows_20261007/` and `docs/receipts/rustfmt_20261006/`,
-  outside section 8's `archive_docs/receipts/`. Done when Q7 is decided.
+- **Receipts location.** Done 2026-12-12 (D3): the CEF 154 Windows and rustfmt
+  receipts moved to `Code/testing/wgpu-weld/receipts/`.
 
 ## Open questions
 
@@ -316,12 +315,16 @@ Each lands with its probe field and pin test.
 - **Q6. Re-split oversized modules?** Seven files exceed 1000 lines
   (`surface.rs` 1653; the three `*_cef/mod.rs` 1115-1232; the three
   `cef_backed.rs` 1012-1056). Re-split, or accept the size.
-- **Q7. Receipts under `docs/receipts/`.** Move to `archive_docs/receipts/`
-  under the new convention, or leave in place as pre-convention evidence.
+- **Q7. Receipts under `docs/receipts/`.** Decided 2026-12-12 by D3.
 - **Q8. Is an NVIDIA proprietary Linux host available** to measure P5, or does
   the claim drop?
 
 ## Decisions
+
+- **D3, receipts leave the public tree (2026-12-12), settles Q7:** the
+  `docs/receipts/` folders move to `Code/testing/wgpu-weld/receipts/`, indexed
+  with hashes in `archive_docs/receipts/moved_receipts.json`. Public READMEs
+  link to the last commit that holds them.
 
 - **D2, host-selected frame transfer (2026-12-05), refines P4:** prefer a
   GPU copy by default and permit a CPU copy if it fails. Hosts may also
