@@ -167,7 +167,7 @@ crate = "rustix"
 copies = ["0.38.44 from crates.io", "1.1.6 from crates.io"]
 holders = [
   { holds = "0.38.44", holder = "calloop 0.13.0", class = "drops it", newer = "0.14.5" },
-  { holds = "0.38.44", holder = "calloop-wayland-source 0.3.0", class = "drops it", newer = "0.4.1" },
+  { holds = "0.38.44", holder = "calloop-wayland-source 0.3.0", class = "drops it", newer = "0.4.2" },
   { holds = "0.38.44", holder = "smithay-client-toolkit 0.19.2", class = "drops it", newer = "0.21.1" },
   { holds = "0.38.44", holder = "winit 0.30.13", class = "latest" },
 ]
@@ -212,7 +212,6 @@ holders = [
 crate = "windows-link"
 copies = ["0.101.0 from crates.io", "0.2.1 from crates.io"]
 holders = [
-  { holds = "0.2.1", holder = "console 0.16.7", class = "latest" },
   { holds = "0.2.1", holder = "gethostname 1.1.0", class = "latest" },
   { holds = "0.2.1", holder = "jni 0.22.4", class = "latest" },
   { holds = "0.2.1", holder = "libloading 0.8.9", class = "goes with it" },
@@ -233,7 +232,7 @@ copies = ["0.101.0 from crates.io", "0.52.0 from crates.io", "0.59.0 from crates
 holders = [
   { holds = "0.52.0", holder = "winit 0.30.13", class = "latest" },
   { holds = "0.59.0", holder = "rustix 0.38.44", class = "goes with it" },
-  { holds = "0.61.2", holder = "cef 156.7.0+156.0.31", class = "still needs it", newer = "158.1.0+158.0.7" },
+  { holds = "0.61.2", holder = "cef 156.7.0+156.0.31", class = "still needs it", newer = "158.1.1+158.0.7" },
   { holds = "0.61.2", holder = "errno 0.3.15", class = "latest" },
   { holds = "0.61.2", holder = "rustix 1.1.6", class = "latest" },
   { holds = "0.61.2", holder = "winapi-util 0.1.11", class = "latest" },
