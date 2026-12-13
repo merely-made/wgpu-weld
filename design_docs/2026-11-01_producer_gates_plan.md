@@ -1,6 +1,9 @@
 # Producer gates plan: Weld's remaining gates and capability tail
 
-**Status:** 2026-11-01: cut from `2026-08-10_producer_parity_plan.md` and
+**Status (2026-12-12):** P13 landed for interrupted CEF downloads. The
+shared handler and queue tests ran on Windows, not macOS or Linux.
+
+**History:** 2026-11-01: cut from `2026-08-10_producer_parity_plan.md` and
 `2026-05-14_cef_accelerated_osr_plan.md`, both archived whole in
 `archive_docs/2026-11-01/`. Landed there: the OSR plan's four phases (Windows,
 macOS, Linux import on Intel/Mesa and, since `0b0dc5f`, AMD/RADV on wgpu 30);
@@ -294,6 +297,13 @@ Each lands with its probe field and pin test.
 - **Receipts location.** Done 2026-12-12 (D3): the CEF 154 Windows and rustfmt
   receipts moved to `Code/testing/wgpu-weld/receipts/`.
 
+### P13. Interrupted downloads (D4)
+
+Done when Windows, macOS and Linux share one handler, interruption alone
+produces the final byte count and a failure with CEF's reason, cancellation
+remains distinct, and later updates or controls cannot revive a retired
+transfer. The host owns the directory, page and presentation.
+
 ## Open questions
 
 - **Q1. Where does the MSRV lane live?** The deleted `msrv.yml` ran on release
@@ -321,6 +331,14 @@ Each lands with its probe field and pin test.
 
 ## Decisions
 
+- **D4, interrupted downloads (2026-12-12), refines W7:** Mark, Turnstone
+  D12: "Use Turnstone’s configured Downloads folder for both; show actual
+  engine transfer outcomes and keep the source page open." D16: "Fix Windows,
+  macOS and Linux together. Report final bytes and the interruption reason,
+  then retire the transfer."
+
+  Links: area downloads · plans producer_gates · summary Classify interruptions independently of completion on all CEF producers.
+
 - **D3, receipts leave the public tree (2026-12-12), settles Q7:** the
   `docs/receipts/` folders move to `Code/testing/wgpu-weld/receipts/`, indexed
   with hashes in `archive_docs/receipts/moved_receipts.json`. Public READMEs
@@ -343,6 +361,9 @@ Each lands with its probe field and pin test.
 
 ## Findings
 
+- 2026-12-12: Each platform's `cef_backed.rs` checked `is_interrupted`
+  only under `is_complete`. CEF exposes these as separate states. An
+  interrupted-only item could stay active after its last update.
 - 2026-12-05: full-frame readback on two AMD GPUs overturned the earlier
   center sample. Advertising wgpu DMA-BUF support says nothing about the
   layout of an individual frame. A driver-mediated copy preserved it; raw
@@ -403,3 +424,7 @@ Each lands with its probe field and pin test.
   plan after a closure audit; both archived whole in `archive_docs/2026-11-01/`
   with corrections marked "Archive note". Draft awaiting the maintainer's review;
   nothing committed.
+- 2026-12-12: P13 landed in `welding/src/downloads/cef_handler.rs` and
+  `welding/src/downloads.rs`. All three producers use one callback. Queue
+  tests cover interrupted-only, cancelled and successful final updates, plus
+  repeated offers, late updates and controls after retirement.

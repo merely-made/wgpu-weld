@@ -531,7 +531,12 @@ producer.cancel_download(id)?;
 ```
 
 The server's suggested filename only contributes its final component, so it
-cannot place a file outside `download_dir`.
+cannot place a file outside `download_dir`. On `main`, use the last
+`DownloadProgress` for the byte count. It is sent even inside the throttle
+interval, before `DownloadFinished` or `DownloadCancelled`. Only
+`DownloadFinished` with `error: None` means success. An interrupted transfer
+reports `error: Some("interrupted: <CEF reason code>")` even when CEF never
+marks it complete. The failed file may be partial or absent.
 
 IME composition goes in as text, and the page sees a real composition:
 

@@ -209,8 +209,11 @@ call before any CEF code runs.
 Plan (open work in `design_docs/2026-11-01_producer_gates_plan.md`; the
 2026-08-10 parity plan is archived under `design_docs/archive_docs/2026-11-01/`):
 W1 through W6 have
-landed. W7 is done bar one row: downloads, permission requests, and context
-menus are verified on all three platforms; `GetAuthCredentials` is wired and
+landed. W7 is done bar one row: ordinary downloads, permission requests, and
+context menus were verified on all three platforms. On `main`, an interrupted
+download now emits final progress and `DownloadFinished` with CEF's reason
+code even without a completion flag. This is separate from those earlier
+platform runs. `GetAuthCredentials` is wired and
 answerable but CEF has never been observed to call it. W8's code is complete:
 host/page drag-drop, direct touch, correlated PNG snapshots, and one CEF
 `RequestContext` per producer are verified on all three. System printing reaches CEF's native
