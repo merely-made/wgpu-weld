@@ -59,6 +59,13 @@ pub struct CefRuntimeConfig {
     /// way to reach a great many Chromium behaviours, which have no CEF API.
     pub command_line_switches: Vec<(String, Option<String>)>,
 
+    /// Custom URL schemes every surface of this runtime may route, through
+    /// [`CefSurfaceConfig::url_scheme_routes`](crate::CefSurfaceConfig::url_scheme_routes).
+    ///
+    /// Declared here because Chromium fixes its scheme table at startup, in
+    /// every process. welding passes the list to the subprocesses.
+    pub url_schemes: Vec<crate::UrlScheme>,
+
     /// Chromium process sandbox policy.
     ///
     /// Trusted-content mode passes null `sandbox_info` to CEF's process entry
@@ -87,6 +94,7 @@ impl CefRuntimeConfig {
             user_agent: None,
             user_agent_product: None,
             command_line_switches: Vec::new(),
+            url_schemes: Vec::new(),
             sandbox,
             browser_subprocess_path: None,
             cache_path: None,
@@ -209,7 +217,7 @@ mod cef_backed {
             let args = cef::MainArgs {
                 instance: self.instance,
             };
-            let mut app = crate::app::WeldApp::build(std::sync::Arc::new(Vec::new()));
+            let mut app = crate::app::WeldApp::for_subprocess();
             let code =
                 cef::execute_process(Some(&args), Some(&mut app), self.sandbox_info.as_ptr());
             if code >= 0 { Ok(Some(code)) } else { Ok(None) }
@@ -227,9 +235,8 @@ mod cef_backed {
             let args = cef::MainArgs {
                 instance: self.instance,
             };
-            let mut app = crate::app::WeldApp::build(std::sync::Arc::new(
-                config.command_line_switches.clone(),
-            ));
+            crate::url_scheme::validate(&config.url_schemes)?;
+            let mut app = crate::app::WeldApp::for_browser(&config);
             let settings = build_settings(&config);
             let code = cef::initialize(
                 Some(&args),
@@ -261,7 +268,7 @@ mod cef_backed {
             let args = Args::new();
             // The same app both roles need: its render-process handler is what
             // makes script evaluation possible in the renderer.
-            let mut app = crate::app::WeldApp::build(std::sync::Arc::new(Vec::new()));
+            let mut app = crate::app::WeldApp::for_subprocess();
             let code = cef::execute_process(
                 Some(args.as_main_args()),
                 Some(&mut app),
@@ -284,7 +291,7 @@ mod cef_backed {
             pin_cef_api_version();
             #[cfg(target_os = "macos")]
             let _sandbox = MacSandbox::initialize(args.as_main_args(), sandbox)?;
-            let mut app = crate::app::WeldApp::build(std::sync::Arc::new(Vec::new()));
+            let mut app = crate::app::WeldApp::for_subprocess();
             Ok(cef::execute_process(
                 Some(args.as_main_args()),
                 Some(&mut app),
@@ -311,9 +318,8 @@ mod cef_backed {
             maybe_load_library(&config.cef_path)?;
             pin_cef_api_version();
             let args = Args::new();
-            let mut app = crate::app::WeldApp::build(std::sync::Arc::new(
-                config.command_line_switches.clone(),
-            ));
+            crate::url_scheme::validate(&config.url_schemes)?;
+            let mut app = crate::app::WeldApp::for_browser(&config);
             let settings = build_settings(&config);
             let code = cef::initialize(
                 Some(args.as_main_args()),

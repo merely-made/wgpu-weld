@@ -12,6 +12,8 @@
 //! claims a separate user-data directory. Creating a context here is the
 //! ownership boundary: one surface, one cookie/storage/cache profile.
 
+use cef::ImplRequestContext;
+
 use crate::{WeldError, runtime::CefRuntime, surface::CefSurfaceConfig};
 
 /// Build the distinct request context owned by one producer.
@@ -34,6 +36,9 @@ pub(crate) fn create_with_handler(
     config: &CefSurfaceConfig,
     handler: Option<&mut cef::RequestContextHandler>,
 ) -> Result<cef::RequestContext, WeldError> {
+    for route in &config.url_scheme_routes {
+        route.validate(&runtime.config().url_schemes)?;
+    }
     let mut settings = cef::RequestContextSettings::default();
 
     if let Some(path) = config.user_data_dir.as_ref() {
@@ -73,7 +78,22 @@ pub(crate) fn create_with_handler(
         settings.persist_session_cookies = 1;
     }
 
-    cef::request_context_create_context(Some(&settings), handler).ok_or_else(|| {
+    let context = cef::request_context_create_context(Some(&settings), handler).ok_or_else(|| {
         WeldError::SurfaceCreation("cef_request_context_create_context returned None".into())
-    })
+    })?;
+    // Before any browser exists, so the first load can already be served.
+    for route in &config.url_scheme_routes {
+        let scheme: cef::CefString = route.scheme.as_str().into();
+        let host: cef::CefString = route.host.as_deref().unwrap_or_default().into();
+        let mut factory = crate::url_scheme::WeldUrlSchemeFactory::build(route.handler.clone());
+        if context.register_scheme_handler_factory(Some(&scheme), Some(&host), Some(&mut factory))
+            == 0
+        {
+            return Err(WeldError::UrlScheme(format!(
+                "CEF refused the route for {:?}",
+                route.scheme
+            )));
+        }
+    }
+    Ok(context)
 }

@@ -51,6 +51,10 @@ impl ViewMetrics {
         self.scale = sane_scale(scale);
     }
 
+    pub(crate) fn size(&self) -> PhysicalSize<u32> {
+        self.size
+    }
+
     pub(crate) fn scale(&self) -> f32 {
         self.scale
     }

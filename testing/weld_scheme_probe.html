@@ -1,0 +1,53 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>scheme: running</title>
+<style>body { font: 16px system-ui; margin: 2em }</style>
+<pre id="log"></pre>
+<script>
+// Served by the demo at weldapp://main/scheme. Every check is a round trip to
+// the host, and the title says whether all of them held.
+const text = async (url, init) => (await fetch(url, init)).text();
+const rejects = async (url) => { try { await fetch(url); return false } catch { return true } };
+const checks = {
+  origin: () => location.origin === 'weldapp://main' && isSecureContext,
+  body: async () => await text('/hello') === 'hello from the host',
+  deferred: async () => {
+    const r = await fetch('/later');
+    return r.status === 202 && r.headers.get('x-weld') === 'deferred' && await r.text() === 'later';
+  },
+  large: async () => {
+    const b = new Uint8Array(await (await fetch('/big')).arrayBuffer());
+    return b.length === 3000000 && b.every((v, i) => v === (i & 255));
+  },
+  range: async () => {
+    const r = await fetch('/big', { headers: { Range: 'bytes=300-309' } });
+    const b = new Uint8Array(await r.arrayBuffer());
+    return r.status === 206 && b.length === 10 && b[0] === (300 & 255)
+      && r.headers.get('content-range') === 'bytes 300-309/3000000';
+  },
+  post: async () => await text('/echo', { method: 'POST', body: 'ping' }) === 'POST:ping',
+  missing: async () => (await fetch('/nothing')).status === 404,
+  dropped: () => rejects('/dropped'),
+  cancelled: async () => {
+    const abort = new AbortController();
+    const held = fetch('/held', { signal: abort.signal }).catch(() => {});
+    await new Promise(r => setTimeout(r, 300));
+    abort.abort();
+    await held;
+    await new Promise(r => setTimeout(r, 500));
+    return await text('/was-cancelled') === 'true';
+  },
+  virtual: async () => await text('https://weld.test/hello') === 'hello from the host',
+  cors: () => rejects('https://weld.test/echo'),
+};
+(async () => {
+  const bad = [];
+  for (const [name, check] of Object.entries(checks)) {
+    let ok = false, why = '';
+    try { ok = await check() } catch (e) { why = ' ' + e }
+    if (!ok) bad.push(name);
+    log.textContent += `${ok ? 'ok  ' : 'FAIL'} ${name}${why}\n`;
+  }
+  document.title = bad.length ? `scheme: FAIL ${bad}` : `scheme: PASS ${Object.keys(checks).length}`;
+})();
+</script>

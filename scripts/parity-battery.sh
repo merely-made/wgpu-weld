@@ -310,6 +310,22 @@ run_case visibility 'set_visible' \
   WELD_URL="$PROBES/weld_anim_probe.html" WELD_HIDE_CYCLE=1
 run_case devtools 'open_devtools' \
   WELD_URL="$PROBES/weld_anim_probe.html" WELD_DEVTOOLS=1
+# The page checks the route from inside: origin, headers, a deferred answer, a
+# byte range, a POST body, a refusal, a cancelled request and a virtual host.
+run_case scheme 'title: "scheme: PASS [0-9]+"' WELD_SCHEME=1 WELD_URL=weldapp://main/scheme
+
+# One click on the same page under each popup policy. The popup closes itself
+# only after hearing back through window.opener, so a closed surface that
+# imported frames proves both the surface and the opener link.
+OPENER="WELD_SCHEME=1 WELD_URL=weldapp://main/opener WELD_CLICK_AT=60,60"
+run_case pop-report 'NewWindowRequested \{[^}]*weldapp://main/popup' $OPENER
+run_case pop-block 'title: "popup: refused"' $OPENER WELD_POPUPS=block
+run_case pop-place 'title: "popup: page opener=false' $OPENER WELD_POPUPS=in-place
+run_case pop-surface 'popup surface #1 closed after [1-9][0-9]* frames' \
+  $OPENER WELD_POPUPS=surface
+run_case pop-left 'popup surface #1 left with its opener' \
+  $OPENER WELD_POPUPS=surface WELD_POPUPS_LEAVE=1
+
 run_case crash 'recovering from' WELD_CRASH_AFTER_SECS=4 WELD_RECOVER=1
 
 echo

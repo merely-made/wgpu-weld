@@ -34,6 +34,8 @@
 //! example.com waits forever.
 
 mod blit;
+#[path = "../../demo-shared/host_surfaces.rs"]
+mod host_surfaces;
 mod keys;
 mod present;
 mod probe;
@@ -124,6 +126,7 @@ struct DemoState {
     /// Cached popup widget surface. Held across frames because CEF only
     /// repaints it on change, and dropped when `popup_rect` goes to `None`.
     popup: Option<PopupSurface>,
+    popup_surfaces: host_surfaces::PopupSurfaces<MacosCefProducer>,
     frames_imported: u32,
     /// Where a crashed renderer is sent back to.
     recover_url: String,
@@ -240,6 +243,8 @@ impl ApplicationHandler for DemoApp {
                 // WELD_PERMISSIONS=grant|deny answers permission requests;
                 // unset denies them, which is the default.
                 handle_permission_requests: std::env::var("WELD_PERMISSIONS").is_ok(),
+                popup_policy: host_surfaces::popup_policy(),
+                url_scheme_routes: host_surfaces::routes(),
                 ..Default::default()
             },
         };
@@ -489,6 +494,7 @@ impl DemoApp {
             tear_color_changes: 0,
             tear_last_color: None,
             popup: None,
+            popup_surfaces: host_surfaces::PopupSurfaces::new(),
             frames_imported: 0,
             recover_url: pending.recover_url,
             battery_started: false,
@@ -636,12 +642,17 @@ impl DemoApp {
             s.window.set_cursor(present::winit_cursor(&shape));
         }
 
+        s.popup_surfaces.tick(&s.host_ctx);
         while let Some(event) = s.producer.poll_web_event() {
             match event {
                 CefSurfaceEvent::Navigation(event) => {
                     log::info!("nav: {event:?}");
                     receipt(format_args!("nav: {event:?}"));
                     scripted::recover_if_crashed(&mut s.producer, &s.recover_url, &event);
+                    if let welding::NavigationEvent::PopupBrowserOpened { id, .. } = &event {
+                        s.popup_surfaces
+                            .opened(*id, |id| s.producer.take_popup_browser(id));
+                    }
                     scripted::answer_auth_if_challenged(&mut s.producer, &event);
                     scripted::answer_permission_if_asked(&mut s.producer, &event);
                     scripted::finish_page_drag_if_started(&mut s.producer, &event);
@@ -900,6 +911,7 @@ fn main() {
         .or_else(|| Some(std::env::temp_dir().join("welding-demo-mac-cache")));
     config.user_agent = std::env::var("WELD_UA").ok();
     config.user_agent_product = std::env::var("WELD_UA_PRODUCT").ok();
+    config.url_schemes = host_surfaces::schemes();
     // Never touch the login keychain: without this, Chromium's Safe Storage
     // asks for the user's password on launch — a modal prompt that blocks
     // CefInitialize for as long as nobody answers it, and crashes the network
@@ -992,12 +1004,13 @@ fn main() {
     }
     // close() only requests closure; CEF still needs the main-thread pump.
     if let Some(s) = app.state.as_mut() {
+        s.popup_surfaces.close();
         if let Err(error) = s.producer.close() {
             log::error!("could not close the CEF browser: {error}");
             std::process::exit(1);
         }
         let closing = Instant::now();
-        while !s.producer.is_closed() {
+        while !(s.producer.is_closed() && s.popup_surfaces.is_closed()) {
             if closing.elapsed() >= timeout {
                 log::error!("CEF browser did not finish closing");
                 std::process::exit(1);

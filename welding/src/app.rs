@@ -182,13 +182,52 @@ mod cef_backed {
         }
     }
 
+    cef::wrap_browser_process_handler! {
+        struct WeldBrowserProcessHandler {
+            url_schemes: Arc<Vec<crate::UrlScheme>>,
+        }
+
+        impl BrowserProcessHandler {
+            // Reaches the zygote too, before Linux renderers are forked from it.
+            fn on_before_child_process_launch(&self, command_line: Option<&mut cef::CommandLine>) {
+                crate::callback_boundary(|| {
+                    if let Some(cmd) = command_line && !self.url_schemes.is_empty() {
+                        let value = crate::url_scheme::to_switch(&self.url_schemes);
+                        cmd.append_switch_with_value(
+                            Some(&crate::url_scheme::SCHEMES_SWITCH.into()),
+                            Some(&value.as_str().into()),
+                        );
+                    }
+                })
+            }
+        }
+    }
+
     cef::wrap_app! {
         pub(crate) struct WeldApp {
             switches: Arc<Vec<(String, Option<String>)>>,
+            url_schemes: Arc<Vec<crate::UrlScheme>>,
+            browser_process_handler: cef::BrowserProcessHandler,
             render_process_handler: cef::RenderProcessHandler,
         }
 
         impl App {
+            fn on_register_custom_schemes(&self, registrar: Option<&mut cef::SchemeRegistrar>) {
+                crate::callback_boundary(|| {
+                    let Some(registrar) = registrar else { return };
+                    for scheme in self.url_schemes.iter() {
+                        let name: cef::CefString = scheme.name.as_str().into();
+                        if registrar.add_custom_scheme(Some(&name), scheme.options()) == 0 {
+                            log::error!("weld: CEF refused URL scheme {:?}", scheme.name);
+                        }
+                    }
+                })
+            }
+
+            fn browser_process_handler(&self) -> Option<cef::BrowserProcessHandler> {
+                crate::callback_boundary(|| Some(self.browser_process_handler.clone()))
+            }
+
             fn render_process_handler(&self) -> Option<cef::RenderProcessHandler> {
                 crate::callback_boundary(|| Some(self.render_process_handler.clone()))
             }
@@ -219,8 +258,31 @@ mod cef_backed {
     }
 
     impl WeldApp {
-        pub(crate) fn build(switches: Arc<Vec<(String, Option<String>)>>) -> cef::App {
-            Self::new(switches, WeldRenderProcessHandler::new())
+        pub(crate) fn for_browser(config: &crate::CefRuntimeConfig) -> cef::App {
+            Self::build(
+                config.command_line_switches.clone(),
+                config.url_schemes.clone(),
+            )
+        }
+
+        /// The subprocess has no config, only the command line the browser
+        /// process gave it.
+        pub(crate) fn for_subprocess() -> cef::App {
+            let args = std::env::args_os().map(|arg| arg.to_string_lossy().into_owned());
+            Self::build(Vec::new(), crate::url_scheme::from_args(args))
+        }
+
+        fn build(
+            switches: Vec<(String, Option<String>)>,
+            url_schemes: Vec<crate::UrlScheme>,
+        ) -> cef::App {
+            let url_schemes = Arc::new(url_schemes);
+            Self::new(
+                Arc::new(switches),
+                url_schemes.clone(),
+                WeldBrowserProcessHandler::new(url_schemes),
+                WeldRenderProcessHandler::new(),
+            )
         }
     }
 }

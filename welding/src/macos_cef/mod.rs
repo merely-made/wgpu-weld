@@ -140,6 +140,8 @@ pub struct MacosCefProducer {
     scripts: Arc<crate::app::PendingScripts>,
     #[cfg(feature = "cef-runtime")]
     next_snapshot_id: i32,
+    #[cfg(feature = "cef-runtime")]
+    popups: Arc<crate::popup_browser::PopupBrowsers<Self>>,
     events: Arc<WebEventQueue>,
     size: PhysicalSize<u32>,
 }
@@ -311,12 +313,43 @@ impl MacosCefProducer {
         host_context: Option<&HostWgpuContext>,
         frame_transfer: crate::FrameTransfer,
     ) -> Result<Self, WeldError> {
-        let initial_size = config.surface.initial_size;
+        let url: cef::CefString = config.surface.initial_url.as_str().into();
+        let (mut wired, finish) = Self::wire(
+            config.surface.clone(),
+            host_context.cloned(),
+            frame_transfer,
+        );
+        let browser = cef::browser_host_create_browser_sync(
+            Some(&wired.window_info),
+            Some(&mut wired.client),
+            Some(&url),
+            Some(&wired.settings),
+            None,
+            Some(request_context),
+        )
+        .ok_or_else(|| {
+            WeldError::SurfaceCreation("browser_host_create_browser_sync returned None".into())
+        })?;
+
+        Ok(finish(browser))
+    }
+
+    /// Build a surface's handlers, and the producer its browser will complete.
+    #[cfg(feature = "cef-runtime")]
+    fn wire(
+        config: CefSurfaceConfig,
+        host_context: Option<HostWgpuContext>,
+        frame_transfer: crate::FrameTransfer,
+    ) -> (
+        crate::popup_browser::Wired,
+        crate::popup_browser::Finish<Self>,
+    ) {
+        let initial_size = config.initial_size;
         let frame_slot = Arc::new(Mutex::new(PendingFrameSlot::default()));
         let events = Arc::new(WebEventQueue::default());
         let metrics = Arc::new(Mutex::new(crate::view::ViewMetrics::new(
             initial_size,
-            config.surface.scale_factor,
+            config.scale_factor,
         )));
         let popup_slot = Arc::new(Mutex::new(PendingFrameSlot::default()));
         let cpu_frame_slot = Arc::new(Mutex::new(None));
@@ -331,7 +364,16 @@ impl MacosCefProducer {
         let scripts = Arc::new(crate::app::PendingScripts::new(events.clone()));
         let downloads = Arc::new(crate::downloads::Downloads::default());
         let auth = Arc::new(crate::auth::AuthChallenges::default());
-        auth.set_enabled(config.surface.handle_auth_challenges);
+        auth.set_enabled(config.handle_auth_challenges);
+
+        let created = Arc::new(crate::popup_browser::CreatedHook::default());
+        let popup_context = host_context.clone();
+        let popups = crate::popup_browser::PopupBrowsers::new(
+            config.clone(),
+            metrics.clone(),
+            events.clone(),
+            Box::new(move |config| Ok(Self::wire(config, popup_context.clone(), frame_transfer))),
+        );
 
         let inner = WeldRenderHandlerInner {
             frame_slot: frame_slot.clone(),
@@ -339,7 +381,7 @@ impl MacosCefProducer {
             cpu_frame_slot: cpu_frame_slot.clone(),
             cpu_popup_slot: cpu_popup_slot.clone(),
             frame_transfer,
-            host_context: host_context.cloned(),
+            host_context: host_context.clone(),
             saw_cpu_frame: saw_cpu_frame.clone(),
             frame_error: frame_error.clone(),
             popup_error: popup_error.clone(),
@@ -353,26 +395,27 @@ impl MacosCefProducer {
         let load_handler = cef_backed::WeldLoadHandler::build(inner.clone());
         let display_handler = cef_backed::WeldDisplayHandler::build(inner);
         let life_span_handler = cef_backed::WeldLifeSpanHandler::build(
-            events.clone(),
             scripts.clone(),
             cookies.clone(),
+            popups.clone(),
+            created.clone(),
         );
         let request_handler =
             cef_backed::WeldRequestHandler::build(events.clone(), auth.clone(), scripts.clone());
-        downloads.set_dir(config.surface.download_dir.clone());
+        downloads.set_dir(config.download_dir.clone());
         let download_handler =
             cef_backed::WeldDownloadHandler::build(events.clone(), downloads.clone());
         let devtools = Arc::new(crate::devtools::DevToolsChannel::default());
-        devtools.set_enabled(config.surface.devtools_protocol);
+        devtools.set_enabled(config.devtools_protocol);
         let snapshots = Arc::new(crate::snapshot::SnapshotChannel::default());
         let permissions = Arc::new(crate::permissions::Permissions::default());
-        permissions.set_enabled(config.surface.handle_permission_requests);
+        permissions.set_enabled(config.handle_permission_requests);
         let permission_handler =
             cef_backed::WeldPermissionHandler::build(events.clone(), permissions.clone());
         let context_menu_handler =
             cef_backed::WeldContextMenuHandler::build(events.clone(), metrics.clone());
         let find_handler = cef_backed::WeldFindHandler::build(events.clone());
-        let mut client = cef_backed::WeldClient::build(
+        let client = cef_backed::WeldClient::build(
             render_handler,
             load_handler,
             display_handler,
@@ -388,6 +431,7 @@ impl MacosCefProducer {
 
         let accelerated_enabled = frame_transfer != crate::FrameTransfer::CpuOnly
             && host_context
+                .as_ref()
                 .is_some_and(|host| host.backend == crate::native_frame::InteropBackend::Metal);
         let window_info = cef::WindowInfo {
             windowless_rendering_enabled: 1,
@@ -399,26 +443,17 @@ impl MacosCefProducer {
         };
         let browser_settings = cef::BrowserSettings {
             windowless_frame_rate: 60,
-            background_color: config.surface.cef_background_color(),
+            background_color: config.cef_background_color(),
             ..Default::default()
         };
-        let url: cef::CefString = config.surface.initial_url.as_str().into();
-
-        let browser = cef::browser_host_create_browser_sync(
-            Some(&window_info),
-            Some(&mut client),
-            Some(&url),
-            Some(&browser_settings),
-            None,
-            Some(request_context),
-        )
-        .ok_or_else(|| {
-            WeldError::SurfaceCreation("browser_host_create_browser_sync returned None".into())
-        })?;
-
-        let browser_id = browser.identifier();
-        Ok(MacosCefProducer {
-            browser_id,
+        let wired = crate::popup_browser::Wired {
+            client,
+            window_info,
+            settings: browser_settings,
+            created,
+        };
+        let finish = Box::new(move |browser: cef::Browser| MacosCefProducer {
+            browser_id: browser.identifier(),
             browser,
             metrics,
             frame_slot,
@@ -442,9 +477,28 @@ impl MacosCefProducer {
             _devtools_registration: None,
             scripts,
             next_snapshot_id: 1,
+            popups,
             events,
             size: initial_size,
-        })
+        });
+        (wired, finish)
+    }
+
+    /// Take a popup surface announced by
+    /// [`NavigationEvent::PopupBrowserOpened`](crate::NavigationEvent::PopupBrowserOpened).
+    ///
+    /// It is an ordinary producer from here on: the host drives it, and closes
+    /// it before dropping it. Popups nobody took close with their opener.
+    pub fn take_popup_browser(&mut self, id: crate::PopupBrowserId) -> Option<Self> {
+        #[cfg(feature = "cef-runtime")]
+        {
+            return self.popups.take(id);
+        }
+        #[cfg(not(feature = "cef-runtime"))]
+        {
+            let _ = id;
+            None
+        }
     }
 }
 
@@ -1368,7 +1422,7 @@ impl CefSurfaceProducer for MacosCefProducer {
 
     fn is_closed(&self) -> bool {
         #[cfg(feature = "cef-runtime")]
-        return self.browser.is_valid() == 0;
+        return self.browser.is_valid() == 0 && self.popups.unclaimed_closed();
         #[cfg(not(feature = "cef-runtime"))]
         false
     }
@@ -1376,6 +1430,7 @@ impl CefSurfaceProducer for MacosCefProducer {
     fn close(&mut self) -> Result<(), WeldError> {
         #[cfg(feature = "cef-runtime")]
         {
+            self.popups.close_unclaimed();
             if self.browser_id == 0 || self.is_closed() {
                 return Ok(());
             }

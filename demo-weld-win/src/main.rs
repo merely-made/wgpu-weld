@@ -39,7 +39,7 @@ use welding::{
     windows_cef::{WindowsCefConfig, WindowsCefProducer},
 };
 
-use crate::{blit::build_blit_pipeline, keys::keycode_to_vk, probe, scripted};
+use crate::{blit::build_blit_pipeline, host_surfaces, keys::keycode_to_vk, probe, scripted};
 
 const PIXEL_FIXTURE_URL: &str = concat!(
     "data:text/html;base64,",
@@ -82,6 +82,7 @@ struct DemoState {
     /// Cached popup widget surface, held across frames because CEF only
     /// repaints it on change and dropped when `popup_rect` goes to `None`.
     popup: Option<PopupSurface>,
+    popup_surfaces: host_surfaces::PopupSurfaces<WindowsCefProducer>,
     frames_drawn: u32,
     cookies_requested: bool,
     script_requested: bool,
@@ -212,6 +213,8 @@ impl ApplicationHandler for DemoApp {
                     // WELD_PERMISSIONS=grant|deny answers permission requests;
                     // unset denies them, which is the default.
                     handle_permission_requests: std::env::var("WELD_PERMISSIONS").is_ok(),
+                    popup_policy: host_surfaces::popup_policy(),
+                    url_scheme_routes: host_surfaces::routes(),
                     ..Default::default()
                 },
             },
@@ -240,6 +243,7 @@ impl ApplicationHandler for DemoApp {
             reuse_resize_seen: None,
             reuse_fixture_released: false,
             popup: None,
+            popup_surfaces: host_surfaces::PopupSurfaces::new(),
             frames_drawn: 0,
             cookies_requested: false,
             script_requested: false,
@@ -270,6 +274,7 @@ impl ApplicationHandler for DemoApp {
                 if !s.closing {
                     eprintln!("weld demo: close requested");
                     s.closing = true;
+                    s.popup_surfaces.close();
                     if let Err(err) = s.producer.close() {
                         eprintln!("weld demo: close failed: {err}");
                         el.exit();
@@ -691,11 +696,16 @@ impl ApplicationHandler for DemoApp {
                     }
                 }
 
+                s.popup_surfaces.tick(&s.host_ctx);
                 while let Some(event) = s.producer.poll_web_event() {
                     match event {
                         CefSurfaceEvent::Navigation(event) => {
                             eprintln!("weld demo: navigation event: {event:?}");
                             scripted::recover_if_crashed(&mut s.producer, &s.recover_url, &event);
+                            if let welding::NavigationEvent::PopupBrowserOpened { id, .. } = &event {
+                                s.popup_surfaces
+                                    .opened(*id, |id| s.producer.take_popup_browser(id));
+                            }
                             scripted::answer_auth_if_challenged(&mut s.producer, &event);
                             scripted::answer_permission_if_asked(&mut s.producer, &event);
                             scripted::finish_page_drag_if_started(&mut s.producer, &event);
@@ -917,12 +927,13 @@ impl ApplicationHandler for DemoApp {
                         self.fixture_result = Some(report(s));
                     }
                     s.closing = true;
+                    s.popup_surfaces.close();
                     if let Err(e) = s.producer.close() {
                         eprintln!("weld demo: close failed: {e}");
                         el.exit();
                     }
                 }
-                if s.closing && s.producer.is_closed() {
+                if s.closing && s.producer.is_closed() && s.popup_surfaces.is_closed() {
                     el.exit();
                 } else {
                     s.window.request_redraw();
@@ -939,7 +950,7 @@ impl ApplicationHandler for DemoApp {
         };
 
         if s.closing {
-            if s.producer.is_closed() {
+            if s.producer.is_closed() && s.popup_surfaces.is_closed() {
                 eprintln!("weld demo: CEF browser closed; exiting event loop");
                 el.exit();
             } else {
@@ -1053,6 +1064,7 @@ fn runtime_config(cef_path: &str, sandbox: CefSandboxMode) -> CefRuntimeConfig {
     // WELD_UA replaces the whole User-Agent; WELD_UA_PRODUCT only the token.
     runtime_config.user_agent = std::env::var("WELD_UA").ok();
     runtime_config.user_agent_product = std::env::var("WELD_UA_PRODUCT").ok();
+    runtime_config.url_schemes = host_surfaces::schemes();
     runtime_config
 }
 
