@@ -178,6 +178,8 @@ and Fedora 44 on a ThinkPad (AMD Renoir/RADV, Mesa 26.1.5).
 | Script results (JS value back) | verified | verified | verified |
 | Chromium command-line switches | verified | verified | verified |
 | Popup widgets (`<select>`) | verified | **differs by macOS** [^macpopup] | verified on AMD/RADV |
+| Popup browsers (`window.open`) | verified | verified on M4 | verified on AMD/RADV |
+| Custom URL schemes and virtual hosts | verified | verified on M4 | verified on AMD/RADV |
 | Renderer crash recovery | verified | verified | event not delivered [^linuxcrash] |
 | Visibility (`set_visible`) | verified | verified | wired |
 | DevTools window | refused by design [^devtools] | refused by design [^devtools] | refused by design [^devtools] |

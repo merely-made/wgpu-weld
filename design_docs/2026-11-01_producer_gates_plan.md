@@ -1,7 +1,10 @@
 # Producer gates plan: Weld's remaining gates and capability tail
 
-**Status (2026-12-12):** P13 landed for interrupted CEF downloads. The
-shared handler and queue tests ran on Windows, not macOS or Linux.
+**Status (2026-12-16):** P11's custom URL schemes and popup policy landed and
+pass their headed cases on Windows, Linux (AMD, XWayland) and macOS (M4).
+Cookie-change events closed: CEF has no API for them. `parent_window` and the
+composited popup mode remain. P13 landed 2026-12-12 for interrupted CEF
+downloads; its tests ran on Windows then, and on Linux and macOS with P11.
 
 **History:** 2026-11-01: cut from `2026-08-10_producer_parity_plan.md` and
 `2026-05-14_cef_accelerated_osr_plan.md`, both archived whole in
@@ -247,18 +250,18 @@ text is updated to name CEF 154.
 
 Each lands with its probe field and pin test.
 
-- **Cookie-change events.** Probe `Unsupported` (`surface.rs:287`); the matrix
+- **Cookie-change events (closed 2026-12-16, no CEF API).** Probe `Unsupported` (`surface.rs:287`); the matrix
   records only N. Done when CEF 154 is checked for any change hook and the
   result recorded, then either a script-written cookie yields exactly one event
   carrying the cookie on all three, or the probe's reason names the missing CEF
   API.
-- **Custom URL schemes.** No scheme handler factory exists in `welding/src` and
+- **Custom URL schemes (landed 2026-12-16).** No scheme handler factory exists in `welding/src` and
   the probe has no field for it. Done when a host registers a scheme through the
   shared `CefApp` (both processes) and a page fetch of it returns the host's
   body in the DOM on all three, with the host reply respecting the callback-thread
   constraint that shaped cookies and downloads; or the plan records the design
   conflict.
-- **Popup-browser policy.** `on_before_popup` cancels creation on every
+- **Popup-browser policy (landed 2026-12-16, D5).** `on_before_popup` cancels creation on every
   producer (`windows_cef/cef_backed.rs:271`, `linux_cef/cef_backed.rs:387`,
   `macos_cef/cef_backed.rs:363`) and reports `NewWindowRequested`. Done when Q3
   is decided and the policy is a `CefSurfaceConfig` field with the current
@@ -316,7 +319,7 @@ transfer. The host owns the directory, page and presentation.
   hook. Canonical policy: `mere/design_docs/2026-08-12_family_composition_thesis_brief.md`.
 - **Q2. Linux print.** Build an embedder `CefPrintHandler` with host-supplied
   printer UI and spooler, or stay `Unsupported` by design (current).
-- **Q3. Popup-browser policy shape.** Deny and report (current), allow with a
+- **Q3. Popup-browser policy shape.** Settled by D5. Deny and report (current), allow with a
   host-supplied second producer, or a callback-decided policy; the callback
   thread constraint rules out a synchronous host reply on Linux and macOS.
 - **Q4. Composited popup mode.** Build now, on a consumer's request, or drop.
@@ -330,6 +333,17 @@ transfer. The host owns the directory, page and presentation.
   the claim drop?
 
 ## Decisions
+
+- **D5, the host chooses what a popup does (2026-12-16), settles Q3:**
+  `CefSurfaceConfig::popup_policy` offers every shape Q3 listed rather than one:
+  report (the default, unchanged), block, open in place, or open as another
+  producer that shares the profile and keeps `window.opener`; fixed, or decided
+  per request. The per-request form is a synchronous function called inside
+  `OnBeforePopup`. Q3 ruled out waiting for a reply through the event queue,
+  which a direct call does not need. This follows Mark's go-ahead for P11 and
+  his standing preference for settings over hardcoded defaults.
+
+  Links: area popups · plans producer_gates · summary popup_policy offers report, block, in place and surface; report stays the default.
 
 - **D4, interrupted downloads (2026-12-12), refines W7:** Mark, Turnstone
   D12: "Use Turnstone’s configured Downloads folder for both; show actual
@@ -361,6 +375,20 @@ transfer. The host owns the directory, page and presentation.
 
 ## Findings
 
+- 2026-12-16: CEF has no cookie-change hook. `cef_cookie_manager_t` in CEF 156
+  visits, sets, deletes and flushes, and nothing else. The probe's reason says so.
+- 2026-12-16: scheme names and rules must match in every CEF process. Weld
+  carries them on a command-line switch added to each child process, and the
+  Linux zygote and the macOS helper both receive it.
+- 2026-12-16: CEF asks a resource handler for bytes on a worker sequence, not
+  the UI thread, so a host handler may block or answer later. CEF skips to the
+  start of a requested range but keeps the handler's status, so Weld turns a
+  whole `200` into the `206` or `416` itself.
+- 2026-12-16: on Linux a disk-backed profile opened in time for its browser only
+  because handler setup ran between the two. Creating the handlers later made
+  every such browser fail on T-PC. Weld now waits for CEF's ready callback.
+- 2026-12-16: the battery's `devtools` case could not pass on Windows, whose demo
+  logs "imported reusable frame" where the case looked for "imported frame".
 - 2026-12-12: Each platform's `cef_backed.rs` checked `is_interrupted`
   only under `is_complete`. CEF exposes these as separate states. An
   interrupted-only item could stay active after its last update.
@@ -428,3 +456,9 @@ transfer. The host owns the directory, page and presentation.
   `welding/src/downloads.rs`. All three producers use one callback. Queue
   tests cover interrupted-only, cancelled and successful final updates, plus
   repeated offers, late updates and controls after retirement.
+- 2026-12-16: P11's schemes and popup policy landed in `welding/src/url_scheme.rs`
+  and `welding/src/popup_browser.rs`, shared by all three producers. The probe
+  gained `url_schemes` and `popups` became `Supported`, both pinned. The battery
+  gained `scheme` and five `pop-*` cases, driven by `demo-shared/host_surfaces.rs`.
+  Left in P11: `parent_window`, and the composited popup mode, which waits for
+  a host to ask (Q4).
