@@ -1,6 +1,7 @@
 # Producer gates plan: Weld's remaining gates and capability tail
 
-**Status (2026-12-12):** P13 landed for interrupted CEF downloads. The
+**Status (2026-12-16):** P9's page-to-host sender is implemented; its sync-seam
+item is open. 2026-12-12: P13 landed for interrupted CEF downloads. The
 shared handler and queue tests ran on Windows, not macOS or Linux.
 
 **History:** 2026-11-01: cut from `2026-08-10_producer_parity_plan.md` and
@@ -215,7 +216,7 @@ text is updated to name CEF 154.
 
 ### P9. Page-to-host bridge and the explicit sync seam
 
-- **Renderer-side `weld.message` sender.** The browser-side handlers
+- **Renderer-side `weld.message` sender (done 2026-12-16, see Progress).** The browser-side handlers
   (`windows_cef/cef_backed.rs:475`, `linux_cef/cef_backed.rs:310`,
   `macos_cef/cef_backed.rs:285`) turn a `weld.message` process message into
   `CefSurfaceEvent::WebMessage`, but the only renderer-to-browser sender in
@@ -361,6 +362,14 @@ transfer. The host owns the directory, page and presentation.
 
 ## Findings
 
+- 2026-12-16: cef-rs drops a V8 handler's exception text if the handler
+  assigns to the `CefString` it is given; `try_set` writes through CEF's
+  pointer (`page_messages.rs`).
+- 2026-12-16: on Windows the recovery navigation after a renderer crash
+  sometimes never starts. A build without the page-message code missed 1 of 6;
+  a build with it missed 0 of 6, after missing 2 of 4 in earlier runs while
+  other builds were running. The battery's `crash` case passes anyway,
+  because it checks that recovery was attempted, not that the page loaded.
 - 2026-12-12: Each platform's `cef_backed.rs` checked `is_interrupted`
   only under `is_complete`. CEF exposes these as separate states. An
   interrupted-only item could stay active after its last update.
@@ -420,6 +429,13 @@ transfer. The host owns the directory, page and presentation.
 
 ## Progress
 
+- 2026-12-16: P9's sender landed in `welding/src/page_messages.rs`.
+  `CefSurfaceConfig::page_messages` (off by default) gives main frames
+  `window.ipc.postMessage`, and `WebMessage` carries the page URL as the browser
+  process knows it. The `message` and `message-off` battery cases pass on
+  Windows, the M4 iMac and T-PC; `message-new` (a replacement renderer) passes
+  on Windows and the M4 and waits on P5 for Linux. The Intel iMac passed the
+  library tests only: another user holds its console, so the demo cannot launch.
 - 2026-11-01: cut from the producer parity plan and the CEF accelerated OSR
   plan after a closure audit; both archived whole in `archive_docs/2026-11-01/`
   with corrections marked "Archive note". Draft awaiting the maintainer's review;

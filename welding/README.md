@@ -176,6 +176,7 @@ and Fedora 44 on a ThinkPad (AMD Renoir/RADV, Mesa 26.1.5).
 | Console messages | verified | verified | verified |
 | Cookies (read, write, delete) | verified | verified | verified |
 | Script results (JS value back) | verified | verified | verified |
+| Page messages (`window.ipc`) [^messages] | verified | verified | verified |
 | Chromium command-line switches | verified | verified | verified |
 | Popup widgets (`<select>`) | verified | **differs by macOS** [^macpopup] | verified on AMD/RADV |
 | Renderer crash recovery | verified | verified | event not delivered [^linuxcrash] |
@@ -318,6 +319,10 @@ platforms and fires on the other two, so this is Chromium's behaviour on Linux
 rather than missing wiring; `--no-zygote` does not change it. Recovery itself
 is untestable there until the event arrives.
 
+[^messages]: Measured on CEF 156 on 2026-12-16: Windows 11, the M4 iMac and
+Fedora on AMD. Surviving a renderer replacement is verified on Windows and
+macOS only, because Linux does not report the crash [^linuxcrash].
+
 [^macpopup]: Split by macOS generation, both sides verified the same day with
 the identical scripted click. On macOS 15.7 (Intel) Chromium uses a native
 menu for `<select>` and `OnPopupShow` never fires; on macOS 26.5 (Apple
@@ -343,6 +348,7 @@ export WELD_PAGE_DRAG=100,100,220,100 # source drag in physical pixels
 export WELD_FINISH_PAGE_DRAG=1      # finish that source drag as a copy
 export WELD_SCRIPT='({dpr: window.devicePixelRatio})'
 export WELD_COOKIE_URL=https://example.com/
+export WELD_PAGE_MESSAGES=1         # window.ipc, with testing/weld_message_probe.html
 export WELD_SNAPSHOT=/tmp/page.png # private CDP screenshot helper
 export WELD_CACHE_ROOT=/tmp/weld-cache
 export WELD_PROFILE=/tmp/weld-cache/person-a
@@ -474,6 +480,37 @@ while let Some(json) = producer.poll_devtools_message() {
 }
 ```
 
+Pages can talk to the host, and the host can answer. The page side has the same
+shape as wry's:
+
+```js
+window.ipc.postMessage("save");                  // one string, page to host
+window.addEventListener("message", (event) => {  // host to page
+  if (event.origin === "weld") { /* event.data is the string */ }
+});
+```
+
+```rust,ignore
+let config = CefSurfaceConfig {
+    page_messages: true,   // off by default: pages have no window.ipc
+    ..Default::default()
+};
+
+match event {
+    // Every page the surface navigates to can post, so check who is talking.
+    // CEF's browser process supplies the URL, not the page.
+    CefSurfaceEvent::WebMessage { message, url } if is_mine(&url) => {
+        producer.post_web_message("saved")?;
+    }
+    _ => {}
+}
+```
+
+`window.ipc` exists before the page's own scripts run, only in the main frame,
+and a page cannot replace it. Anything but a string throws; send structured
+data as JSON. Messages keep their order within `poll_web_event`.
+`post_web_message` works with or without `page_messages`.
+
 A right-click gets no menu from CEF — it has nowhere to draw one under
 windowless rendering — so `welding` suppresses it and hands the host what it
 needs to draw its own:
@@ -567,7 +604,7 @@ while let Some(event) = producer.poll_web_event() {
             // Ok => {"title":"Example Domain","n":4}
         }
         CefSurfaceEvent::Navigation(event) => { /* ... */ }
-        CefSurfaceEvent::WebMessage(message) => { /* ... */ }
+        CefSurfaceEvent::WebMessage { message, url } => { /* ... */ }
         _ => {}
     }
 }

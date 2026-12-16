@@ -180,6 +180,9 @@ call before any CEF code runs.
   `WebRequestId`, and completions join navigation and page messages in one
   ordered `poll_web_event` stream. An accepted request settles exactly once;
   a synchronous error means it was not accepted.
+- Pages can post strings to the host with `window.ipc.postMessage`, as in wry,
+  once the host sets `page_messages`. Each message arrives with the URL of the
+  page that sent it, and `post_web_message` carries replies back.
 - A dead renderer is survivable: `ContentProcessTerminated` now carries CEF's
   termination status, and `request_repaint()` is the nudge that gets the
   replacement renderer painting again (navigating alone leaves the host on its
