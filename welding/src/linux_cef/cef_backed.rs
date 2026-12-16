@@ -217,6 +217,7 @@ cef::wrap_client! {
         permission_handler: cef::PermissionHandler,
         context_menu_handler: cef::ContextMenuHandler,
         find_handler: cef::FindHandler,
+        print_handler: cef::PrintHandler,
         scripts: Arc<crate::app::PendingScripts>,
         events: Arc<WebEventQueue>,
     }
@@ -252,6 +253,10 @@ cef::wrap_client! {
 
         fn find_handler(&self) -> Option<cef::FindHandler> {
             crate::callback_boundary(|| Some(self.find_handler.clone()))
+        }
+
+        fn print_handler(&self) -> Option<cef::PrintHandler> {
+            crate::callback_boundary(|| Some(self.print_handler.clone()))
         }
 
         fn display_handler(&self) -> Option<cef::DisplayHandler> {
@@ -307,6 +312,7 @@ impl WeldClient {
         permission_handler: cef::PermissionHandler,
         context_menu_handler: cef::ContextMenuHandler,
         find_handler: cef::FindHandler,
+        print_handler: cef::PrintHandler,
         scripts: Arc<crate::app::PendingScripts>,
         events: Arc<WebEventQueue>,
     ) -> cef::Client {
@@ -320,6 +326,7 @@ impl WeldClient {
             permission_handler,
             context_menu_handler,
             find_handler,
+            print_handler,
             scripts,
             events,
         )
@@ -333,6 +340,7 @@ cef::wrap_life_span_handler! {
         events: Arc<WebEventQueue>,
         scripts: Arc<crate::app::PendingScripts>,
         cookies: Arc<crate::cookies::CookieJar>,
+        prints: Arc<super::print::LinuxPrints>,
     }
 
     impl LifeSpanHandler {
@@ -374,6 +382,7 @@ cef::wrap_life_span_handler! {
                 log::debug!("CEF on_before_close");
                 self.scripts.fail_all("browser closed");
                 self.cookies.fail_active("browser closed");
+                super::print::end(&self.prints, &self.events);
 
             })
         }
@@ -385,8 +394,9 @@ impl WeldLifeSpanHandler {
         events: Arc<WebEventQueue>,
         scripts: Arc<crate::app::PendingScripts>,
         cookies: Arc<crate::cookies::CookieJar>,
+        prints: Arc<super::print::LinuxPrints>,
     ) -> cef::LifeSpanHandler {
-        Self::new(events, scripts, cookies)
+        Self::new(events, scripts, cookies, prints)
     }
 }
 

@@ -48,6 +48,8 @@ pub struct LinuxFrameOptions {
 }
 
 #[cfg(feature = "cef-runtime")]
+mod print;
+#[cfg(feature = "cef-runtime")]
 mod snapshot;
 
 #[derive(Default)]
@@ -116,6 +118,8 @@ pub struct LinuxCefProducer {
     #[cfg(feature = "cef-runtime")]
     permissions: Arc<crate::permissions::Permissions>,
     #[cfg(feature = "cef-runtime")]
+    prints: Arc<print::LinuxPrints>,
+    #[cfg(feature = "cef-runtime")]
     devtools: Arc<crate::devtools::DevToolsChannel>,
     #[cfg(feature = "cef-runtime")]
     snapshots: Arc<crate::snapshot::SnapshotChannel>,
@@ -183,10 +187,14 @@ impl LinuxCefProducer {
             let render_handler = cef_backed::WeldRenderHandler::build(inner.clone());
             let load_handler = cef_backed::WeldLoadHandler::build(inner.clone());
             let display_handler = cef_backed::WeldDisplayHandler::build(inner);
+            let prints = Arc::new(print::LinuxPrints::default());
+            prints.set_enabled(config.surface.handle_print_requests);
+            let print_handler = print::WeldPrintHandler::build(events.clone(), prints.clone());
             let life_span_handler = cef_backed::WeldLifeSpanHandler::build(
                 events.clone(),
                 scripts.clone(),
                 cookies.clone(),
+                prints.clone(),
             );
             let request_handler = cef_backed::WeldRequestHandler::build(
                 events.clone(),
@@ -216,6 +224,7 @@ impl LinuxCefProducer {
                 permission_handler,
                 context_menu_handler,
                 find_handler,
+                print_handler,
                 scripts.clone(),
                 events.clone(),
             );
@@ -272,6 +281,7 @@ impl LinuxCefProducer {
                 downloads,
                 auth,
                 permissions,
+                prints,
                 devtools,
                 snapshots,
                 _devtools_registration: None,
@@ -941,12 +951,44 @@ impl CefSurfaceProducer for LinuxCefProducer {
     }
 
     fn print(&mut self) -> Result<(), WeldError> {
-        // Unlike Windows and macOS, CEF on Linux has no built-in print UI.
-        // Calling BrowserHost::Print without a CefPrintHandler simply claims a
-        // capability it cannot carry through to an actual system printer.
-        Err(WeldError::PlatformUnsupported(
-            "Linux CEF requires an embedder-owned print handler and printer UI",
-        ))
+        #[cfg(feature = "cef-runtime")]
+        {
+            // CEF on Linux has no print UI of its own, so accepting this
+            // without a host behind it would claim a print that cannot happen.
+            if !self.prints.is_enabled() {
+                return Err(WeldError::PlatformUnsupported(
+                    "Linux has no native print dialog: set \
+                     CefSurfaceConfig::handle_print_requests and answer PrintRequested",
+                ));
+            }
+            if let Some(host) = self.browser.host() {
+                host.print();
+                return Ok(());
+            }
+        }
+        Err(pending("cef_browser_host_t::print"))
+    }
+
+    fn continue_print(
+        &mut self,
+        id: crate::PrintId,
+        layout: &crate::PrintLayout,
+    ) -> Result<(), WeldError> {
+        #[cfg(feature = "cef-runtime")]
+        return print::proceed(&self.prints, id, layout);
+        Err(pending("cef_print_dialog_callback_t::cont"))
+    }
+
+    fn cancel_print(&mut self, id: crate::PrintId) -> Result<(), WeldError> {
+        #[cfg(feature = "cef-runtime")]
+        return print::cancel(&self.prints, id);
+        Err(pending("cef_print_dialog_callback_t::cancel"))
+    }
+
+    fn finish_print(&mut self, id: crate::PrintId) -> Result<(), WeldError> {
+        #[cfg(feature = "cef-runtime")]
+        return print::finish(&self.prints, id);
+        Err(pending("cef_print_job_callback_t::cont"))
     }
 
     fn request_snapshot_png(&mut self) -> Result<crate::SnapshotRequestId, WeldError> {
@@ -1154,6 +1196,7 @@ impl CefSurfaceProducer for LinuxCefProducer {
             }
             self.scripts.fail_all("browser closed");
             self.cookies.fail_active("browser closed");
+            print::end(&self.prints, &self.events);
             if let Some(host) = self.browser.host() {
                 host.close_browser(true as _);
             }
