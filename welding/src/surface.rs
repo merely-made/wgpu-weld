@@ -194,7 +194,10 @@ pub struct CefSurfaceCapabilities {
     pub auth_challenges: BrowserFeatureStatus,
     pub permission_requests: BrowserFeatureStatus,
     pub devtools_protocol: BrowserFeatureStatus,
+    /// Popup widgets (`<select>` lists) and popup browsers (`window.open`).
     pub popups: BrowserFeatureStatus,
+    /// Host-served custom URL schemes and virtual hosts.
+    pub url_schemes: BrowserFeatureStatus,
     pub context_menus: BrowserFeatureStatus,
     pub console_messages: BrowserFeatureStatus,
     /// Native system-print dialog (`CefBrowserHost::Print`).
@@ -270,6 +273,7 @@ impl CefSurfaceCapabilities {
                 permission_requests: unavailable,
                 devtools_protocol: unavailable,
                 popups: unavailable,
+                url_schemes: unavailable,
                 context_menus: unavailable,
                 console_messages: unavailable,
                 printer: unavailable,
@@ -291,7 +295,8 @@ impl CefSurfaceCapabilities {
             cpu_paint_available,
             cookies: BrowserFeatureStatus::Supported,
             cookie_change_events: BrowserFeatureStatus::Unsupported(
-                "CEF cookie observers are not wired yet",
+                "CEF has no cookie-change notification: cef_cookie_manager_t only visits, sets, \
+                 deletes and flushes",
             ),
             script_execution: BrowserFeatureStatus::Supported,
             script_result: BrowserFeatureStatus::Supported,
@@ -325,13 +330,12 @@ impl CefSurfaceCapabilities {
             ),
             // Two unrelated things share this name. Widget surfaces (select
             // dropdowns, autocomplete) are rendered: see `acquire_popup`.
-            // Popup *browsers* (window.open) are denied and reported as
-            // NewWindowRequested, because welding renders one surface per
-            // producer and has nowhere to put a second browser.
-            popups: BrowserFeatureStatus::Partial(
-                "widget surfaces are rendered via acquire_popup; popup browsers \
-                 (window.open) are denied and surfaced as NewWindowRequested",
-            ),
+            // Popup *browsers* (window.open) follow
+            // `CefSurfaceConfig::popup_policy`, up to a surface of their own.
+            popups: BrowserFeatureStatus::Supported,
+            // Declared on the runtime, forwarded to every subprocess, and
+            // served per surface through `url_scheme_routes`.
+            url_schemes: BrowserFeatureStatus::Supported,
             // A CefContextMenuHandler is registered on every producer: CEF's
             // own menu is suppressed (it has nowhere to draw itself under
             // windowless rendering) and the host is handed the hit-test
@@ -397,6 +401,7 @@ mod capability_tests {
                 caps.permission_requests,
                 caps.devtools_protocol,
                 caps.popups,
+                caps.url_schemes,
                 caps.context_menus,
                 caps.console_messages,
                 caps.printer,
@@ -485,8 +490,9 @@ mod capability_tests {
             BrowserFeatureStatus::Partial(_)
         ));
 
-        // Popups are the split case: creation is handled, rendering is not.
-        assert!(matches!(caps.popups, BrowserFeatureStatus::Partial(_)));
+        // Widgets through `acquire_popup`, browsers through `popup_policy`.
+        assert_eq!(caps.popups, BrowserFeatureStatus::Supported);
+        assert_eq!(caps.url_schemes, BrowserFeatureStatus::Supported);
     }
 
     /// CEF's `cef_color_t` is ARGB, and windowless transparency is enabled by
@@ -606,6 +612,7 @@ pub struct ImeComposition {
 }
 
 /// Configuration for a single CEF browser surface.
+#[derive(Clone, Debug)]
 pub struct CefSurfaceConfig {
     pub initial_url: String,
     pub initial_size: PhysicalSize<u32>,
@@ -670,6 +677,13 @@ pub struct CefSurfaceConfig {
     /// The server's suggested filename is reduced to its final component, so
     /// it cannot place a file outside this directory.
     pub download_dir: Option<std::path::PathBuf>,
+    /// What happens when a page opens a window. The default cancels it and
+    /// reports [`NavigationEvent::NewWindowRequested`].
+    pub popup_policy: crate::PopupPolicy,
+    /// Host code that serves custom schemes, or whole `https` hosts, to this
+    /// surface. Custom schemes are declared first, in
+    /// [`CefRuntimeConfig::url_schemes`](crate::CefRuntimeConfig::url_schemes).
+    pub url_scheme_routes: Vec<crate::UrlSchemeRoute>,
     /// Display scale factor, e.g. `2.0` for a 2x HiDPI screen.
     ///
     /// `initial_size` and every other size and coordinate in this API stay in
@@ -694,6 +708,8 @@ impl Default for CefSurfaceConfig {
             handle_permission_requests: false,
             handle_auth_challenges: false,
             download_dir: None,
+            popup_policy: crate::PopupPolicy::default(),
+            url_scheme_routes: Vec::new(),
             scale_factor: 1.0,
         }
     }
@@ -1525,9 +1541,23 @@ pub enum NavigationEvent {
         /// CEF's description, empty when it supplies none.
         error_string: String,
     },
+    /// A page tried to open a window and welding cancelled it. See
+    /// [`CefSurfaceConfig::popup_policy`] for the alternatives.
     NewWindowRequested {
         url: String,
         user_gesture: bool,
+    },
+    /// A page opened a window under
+    /// [`PopupAction::OpenSurface`](crate::PopupAction::OpenSurface). Collect
+    /// the new surface with the producer's `take_popup_browser(id)`, then drive
+    /// it like any other. A page can close its own popup, so poll
+    /// [`CefSurfaceProducer::is_closed`] on it.
+    PopupBrowserOpened {
+        id: crate::PopupBrowserId,
+        url: String,
+        user_gesture: bool,
+        /// The surface's first size, in physical pixels.
+        size: PhysicalSize<u32>,
     },
     /// A `print_to_pdf` finished. `ok` is false when Chromium could not write
     /// the file; the path is the one that was asked for either way.
