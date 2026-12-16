@@ -1,0 +1,13 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>popup: page</title>
+<style>html { height: 100%; font: 16px system-ui; background: #fed }</style>
+<p>The popup page.</p>
+<script>
+document.title = `popup: page opener=${!!opener} size=${innerWidth}x${innerHeight}`;
+// Only there when the opener's surface has page_messages set.
+window.ipc?.postMessage('hello from the popup');
+onmessage = (e) => { if (e.origin === location.origin && e.data === 'bye') close() };
+// Late enough for the host to have imported a frame of it.
+if (opener) setTimeout(() => opener.postMessage('hello', location.origin), 2000);
+</script>

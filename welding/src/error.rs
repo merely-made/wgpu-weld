@@ -42,6 +42,10 @@ pub enum WeldError {
     #[error("CEF surface creation failed: {0}")]
     SurfaceCreation(String),
 
+    /// A custom URL scheme was declared or routed in a way CEF cannot honour.
+    #[error("URL scheme configuration: {0}")]
+    UrlScheme(String),
+
     #[error("frame import error: {0}")]
     Import(#[from] ImportError),
 

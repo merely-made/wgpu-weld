@@ -1,0 +1,19 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>popup: ready</title>
+<style>html { height: 100%; font: 16px system-ui; background: #def }</style>
+<p>Click anywhere to open a window.</p>
+<script>
+// Served by the demo at weldapp://main/opener. The child closes itself only
+// once this page has answered it, so a closed child proves both directions of
+// window.opener.
+onclick = () => {
+  const child = open('/popup', 'child', 'width=320,height=240');
+  document.title = child ? 'popup: opened' : 'popup: refused';
+};
+onmessage = (e) => {
+  if (e.origin !== location.origin) return;
+  document.title = `popup: opener heard ${e.data}`;
+  e.source.postMessage('bye', e.origin);
+};
+</script>

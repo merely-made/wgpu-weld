@@ -179,6 +179,8 @@ and Fedora 44 on a ThinkPad (AMD Renoir/RADV, Mesa 26.1.5).
 | Page messages (`window.ipc`) [^messages] | verified | verified | verified |
 | Chromium command-line switches | verified | verified | verified |
 | Popup widgets (`<select>`) | verified | **differs by macOS** [^macpopup] | verified on AMD/RADV |
+| Popup browsers (`window.open`) | verified | verified on M4 | verified on AMD/RADV |
+| Custom URL schemes and virtual hosts | verified | verified on M4 | verified on AMD/RADV |
 | Renderer crash recovery | verified | verified | event not delivered [^linuxcrash] |
 | Visibility (`set_visible`) | verified | verified | wired |
 | DevTools window | refused by design [^devtools] | refused by design [^devtools] | refused by design [^devtools] |
@@ -509,7 +511,8 @@ match event {
 `window.ipc` exists before the page's own scripts run, only in the main frame,
 and a page cannot replace it. Anything but a string throws; send structured
 data as JSON. Messages keep their order within `poll_web_event`.
-`post_web_message` works with or without `page_messages`.
+`post_web_message` works with or without `page_messages`. A popup surface
+takes the setting from the surface that opened it.
 
 A right-click gets no menu from CEF — it has nowhere to draw one under
 windowless rendering — so `welding` suppresses it and hands the host what it
@@ -574,6 +577,54 @@ interval, before `DownloadFinished` or `DownloadCancelled`. Only
 `DownloadFinished` with `error: None` means success. An interrupted transfer
 reports `error: Some("interrupted: <CEF reason code>")` even when CEF never
 marks it complete. The failed file may be partial or absent.
+
+A host can serve its own URLs from Rust. Declare the scheme on the runtime,
+which forwards it to every CEF subprocess, and route it on a surface:
+
+```rust,ignore
+runtime.url_schemes = vec![UrlScheme::new("app")];
+
+let assets = UrlSchemeHandler::from_fn(|request| match request.url.as_str() {
+    "app://main/" => UrlSchemeResponse::new("text/html; charset=utf-8", INDEX),
+    _ => UrlSchemeResponse::status(404),
+});
+let config = CefSurfaceConfig {
+    initial_url: "app://main/".into(),
+    url_scheme_routes: vec![
+        UrlSchemeRoute::new("app", assets.clone()),
+        // Or answer for an https host without touching the network.
+        UrlSchemeRoute::virtual_host("assets.example", assets),
+    ],
+    ..Default::default()
+};
+```
+
+Handlers run on a CEF worker thread, so they may block. `UrlSchemeHandler::new`
+hands over a responder that can be answered later from any thread, and that
+fails the request if it is dropped. Byte ranges are cut from a whole body for
+you. Any page can send a request to a custom scheme, so check its `Origin`
+header before doing anything on its behalf.
+
+A page that opens a window is refused and reported by default. The policy is
+the host's:
+
+```rust,ignore
+let config = CefSurfaceConfig {
+    // Report (default), Block, OpenInPlace or OpenSurface, for all of them:
+    // popup_policy: PopupPolicy::Always(PopupAction::OpenInPlace),
+    // or per request. This runs on CEF's UI thread, so it must be quick.
+    popup_policy: PopupPolicy::decide(|popup| {
+        if popup.user_gesture { PopupAction::OpenSurface } else { PopupAction::Block }
+    }),
+    ..Default::default()
+};
+
+// OpenSurface makes another producer, with the same profile and a working
+// window.opener. Drive it like the first one until it reports is_closed().
+if let NavigationEvent::PopupBrowserOpened { id, .. } = event {
+    self.popups.extend(producer.take_popup_browser(id));
+}
+```
 
 IME composition goes in as text, and the page sees a real composition:
 

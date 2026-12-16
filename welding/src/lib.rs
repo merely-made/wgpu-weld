@@ -179,6 +179,10 @@ mod permissions;
 #[cfg_attr(not(feature = "cef-runtime"), allow(dead_code))]
 mod popup;
 #[cfg_attr(not(feature = "cef-runtime"), allow(dead_code))]
+mod popup_browser;
+#[cfg_attr(not(feature = "cef-runtime"), allow(dead_code))]
+mod url_scheme;
+#[cfg_attr(not(feature = "cef-runtime"), allow(dead_code))]
 mod view;
 
 #[cfg(feature = "cef-runtime")]
@@ -226,6 +230,10 @@ pub use native_frame::{
     NativeFramePixelFormat, WgpuTextureImporter,
 };
 pub use permissions::{PermissionId, PermissionKind};
+pub use popup_browser::{
+    MAX_UNCLAIMED as MAX_UNCLAIMED_POPUP_BROWSERS, PopupAction, PopupBrowserId, PopupDisposition,
+    PopupPolicy, PopupRequest,
+};
 #[cfg(all(feature = "cef-runtime", target_os = "windows"))]
 pub use runtime::CefWindowsSandboxContext;
 pub use runtime::{CefLogSeverity, CefRuntime, CefRuntimeConfig, CefSandboxMode};
@@ -236,4 +244,8 @@ pub use surface::{
     FocusDirection, ImeComposition, KeyEvent, KeyEventKind, MouseAction, MouseButton, MouseEvent,
     NavigationEvent, PopupRect, PopupSurface, ProcessTerminationStatus, SameSite,
     SnapshotPngCompletion, SnapshotRequestId, TouchInput, TouchPhase, WebRequestId, ZoomCommand,
+};
+pub use url_scheme::{
+    UrlScheme, UrlSchemeBodyPart, UrlSchemeHandler, UrlSchemeRequest, UrlSchemeResponder,
+    UrlSchemeResponse, UrlSchemeRoute,
 };
