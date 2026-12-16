@@ -48,6 +48,8 @@ pub struct LinuxFrameOptions {
 }
 
 #[cfg(feature = "cef-runtime")]
+pub(crate) mod core_dumps;
+#[cfg(feature = "cef-runtime")]
 mod print;
 #[cfg(feature = "cef-runtime")]
 mod snapshot;

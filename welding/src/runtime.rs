@@ -259,6 +259,8 @@ mod cef_backed {
             sandbox: CefSandboxMode,
         ) -> Result<Option<i32>, WeldError> {
             validate_direct_entrypoint(sandbox)?;
+            #[cfg(target_os = "linux")]
+            crate::linux_cef::core_dumps::disable_in_cef_child();
             maybe_load_library(cef_path)?;
             pin_cef_api_version();
             let args = Args::new();
@@ -284,6 +286,8 @@ mod cef_backed {
             args: &cef::args::Args,
             sandbox: CefSandboxMode,
         ) -> Result<i32, WeldError> {
+            #[cfg(target_os = "linux")]
+            crate::linux_cef::core_dumps::disable_in_cef_child();
             pin_cef_api_version();
             #[cfg(target_os = "macos")]
             let _sandbox = MacSandbox::initialize(args.as_main_args(), sandbox)?;

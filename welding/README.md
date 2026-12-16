@@ -104,7 +104,7 @@ host is known not to support are listed in `scripts/parity-skips.tsv`:
 | machine | result | date |
 | --- | --- | --- |
 | Windows 11, RTX 4060 | 24 pass | 2026-12-16 |
-| Fedora, AMD Renoir/RADV | 23 pass, 1 skip (renderer crash) | 2026-12-16 |
+| Fedora, AMD Renoir/RADV | 29 pass | 2026-12-16 |
 | macOS 26, Apple M4 | 24 pass | 2026-12-16 |
 | macOS 15.8, Intel iMac | 14 pass, 1 skip, 3 fail at exit; not yet rerun | 2026-11-25 |
 
@@ -192,7 +192,7 @@ and Fedora 44 on a ThinkPad (AMD Renoir/RADV, Mesa 26.1.5).
 | Popup widgets (`<select>`) | verified | **differs by macOS** [^macpopup] | verified on AMD/RADV |
 | Popup browsers (`window.open`) | verified | verified on M4 | verified on AMD/RADV |
 | Custom URL schemes and virtual hosts | verified | verified on M4 | verified on AMD/RADV |
-| Renderer crash recovery | verified | verified | event not delivered [^linuxcrash] |
+| Renderer crash recovery | verified | verified | verified on AMD/RADV [^linuxcrash] |
 | Visibility (`set_visible`) | verified | verified | wired |
 | DevTools window | refused by design [^devtools] | refused by design [^devtools] | refused by design [^devtools] |
 | IME composition | verified | verified | verified |
@@ -327,13 +327,15 @@ than terminate its embedder, the macOS producer refuses the call. Windows and
 Linux now do the same. `probe()` reports the native window unsupported on all
 three so a host can grey the button out.
 
-[^linuxcrash]: A renderer crash on Linux does not reach the host. Chromium logs
-`Intentionally crashing` and then `Failed to send GetTerminationStatus request
-to zygote`, and `OnRenderProcessTerminated` never fires, so `welding` has
-nothing to report. The handler is registered identically on all three
-platforms and fires on the other two, so this is Chromium's behaviour on Linux
-rather than missing wiring; `--no-zygote` does not change it. Recovery itself
-is untestable there until the event arrives.
+[^linuxcrash]: Verified 2026-12-16 on CEF 156, Fedora, sandboxed and not: the
+event arrives within the same second and frames resume. Chromium learns of a
+renderer's death only when the kernel finishes any core dump, and walking V8's
+1.4 TiB address reservation took over 80 seconds when `core_pattern` is a pipe,
+as with systemd-coredump. `welding` therefore turns core dumps off in CEF's
+child processes on Linux; the host process is untouched. Set
+`WELD_CEF_CORE_DUMPS=1` to keep the dumps, and the delay, when debugging a
+renderer. Hosts must reach CEF through `CefRuntime::execute_process_from` or
+`try_run_subprocess` to get this.
 
 [^messages]: Measured on CEF 156 on 2026-12-16: Windows 11, the M4 iMac and
 Fedora on AMD. Surviving a renderer replacement is verified on Windows and

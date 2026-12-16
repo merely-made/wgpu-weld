@@ -7,6 +7,8 @@ P11's custom URL schemes and popup policy landed and pass
 their headed cases on Windows, Linux (AMD, XWayland) and macOS (M4);
 cookie-change events closed, since CEF has no API for them, and `parent_window`
 and the composited popup mode remain. `welding` 0.15.1 was published 2026-12-06.
+P5's renderer-death item landed; its popup item imports on RADV with the pixel
+readback still open.
 
 **History:** 2026-11-01: cut from `2026-08-10_producer_parity_plan.md` and
 `2026-05-14_cef_accelerated_osr_plan.md`, both archived whole in
@@ -129,7 +131,7 @@ P3 still owns the Linux session preflight.
 | --- | --- | --- |
 | Windows 11, RTX 4060 | 24 pass | 2026-12-16 |
 | macOS 26, M4 iMac | 24 pass, `<select>` popup included | 2026-12-16 |
-| Fedora, AMD Renoir / RADV (XWayland) | 23 pass, `crash` skipped (P5) | 2026-12-16 |
+| Fedora, AMD Renoir / RADV (XWayland) | 29 pass, print and page-message cases included | 2026-12-16 |
 | macOS 15.8, Intel iMac | 14 pass, `popup` skipped, 3 fail | 2026-11-25, before `97bef6b` |
 
 Open: the Intel iMac. Its three failures outlived the launcher at exit, and
@@ -173,18 +175,23 @@ passages are made true to the receipts either way.
 
 ### P5. Linux import and renderer-death coverage
 
-- **Linux popup re-measure.** Popup geometry was correct on RADV but the import
-  was refused by the modifier block fixed in `0b0dc5f`. Done when the ThinkPad
-  shows an `imported popup` receipt with real pixels from the `<select>` probe
-  on wgpu 30, or a measured reason it does not.
-- **`OnRenderProcessTerminated` on Linux.** Chromium logs `Failed to send
-  GetTerminationStatus request to zygote` and the callback never fires;
-  `--no-zygote` and a 70 s window did not change it. The CDP stream did show
-  `Inspector.targetCrashed` on a terminated renderer (archived W9 note). Done
-  when frames resume after a deliberate renderer crash on Linux (the frame-count
-  metric is now available because RADV imports), through the callback, a CDP
-  fallback or another mechanism, or the plan records why none exists. The crash
-  case in the battery stops being skipped on RADV.
+- **Linux popup re-measure (import seen 2026-12-16, pixels open).** The
+  battery's `popup` case imported a 320x202 `<select>` popup at 0,80 on RADV,
+  CEF 156, wgpu 30. Done when the popup's pixels are read back too.
+- **`OnRenderProcessTerminated` on Linux.** Landed 2026-12-16. The zygote was
+  not the cause: its `GetTerminationStatus` line is shutdown noise. After
+  `chrome://crash` the renderer sat with `CoreDumping: 1` while the kernel
+  walked V8's 1.4 TiB reservation into systemd-coredump, and Chromium hears of
+  the death only once that ends. Sandboxed, it was still dumping after 82 s;
+  unsandboxed, where V8 can mark the largest regions `MADV_DONTDUMP`, the
+  callback came after 11 s. `welding/src/linux_cef/core_dumps.rs` sets
+  `RLIMIT_CORE` to 1 in CEF children (or empties `coredump_filter` when the hard
+  limit is 0). On the ThinkPad (RADV, CEF 156) the callback then arrived and
+  frames resumed within the same second, sandboxed and unsandboxed and with a
+  hard limit of 0. Controls: no recovery gave the event and no new frame;
+  `WELD_CEF_CORE_DUMPS=1` brought the silence back. The battery's `crash` case
+  runs on RADV and now requires a frame after the recovery. Logs are on the
+  ThinkPad in `Code/testing/wgpu-weld/linux-crash/`.
 - **NVIDIA proprietary on Linux.** CEF issue 3687 reported DMABUF plus Vulkan
   not viable. Done when a receipt exists on an NVIDIA proprietary Linux host, or
   the claim is recorded as dropped because no host is available (Q8).
@@ -508,7 +515,7 @@ transfer. The host owns the directory, page and presentation.
   `window.ipc.postMessage`, and `WebMessage` carries the page URL as the browser
   process knows it. The `message` and `message-off` battery cases pass on
   Windows, the M4 iMac and T-PC; `message-new` (a replacement renderer) passes
-  on Windows and the M4 and waits on P5 for Linux. The Intel iMac passed
+  on all three too, on Linux since P5's crash fix. The Intel iMac passed
   `scripts/ci.py` only: another user holds its console, so the demo cannot run.
   Popup surfaces inherit the setting (`message-pop`).
 - 2026-12-16: P1 and P6 closed. `scripts/ci.py` passed in full on Windows, AMD

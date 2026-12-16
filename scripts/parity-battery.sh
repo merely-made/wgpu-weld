@@ -226,6 +226,20 @@ run_case() {
     return
   fi
 
+  # Being told about the crash is half of recovery. The other half is the
+  # replacement renderer painting, so demand a frame after the recovery line.
+  if [ "$name" = "crash" ]; then
+    if [ "$code" -eq 0 ] && \
+       sed -n '/weld demo: recovering from/,$p' "$log" | grep -q 'imported .*frame #'; then
+      pass=$((pass + 1))
+      printf '  %-11s PASS  frames resumed after the renderer died\n' "$name"
+    else
+      fail=$((fail + 1))
+      printf '  %-11s FAIL  no frame after a recovery, exit=%s\n' "$name" "$code"
+    fi
+    return
+  fi
+
   # Match the whole line after "failed", not a restricted character class: the
   # macOS DevTools refusal reads `open_devtools() failed: ...`, and parentheses
   # are enough to slip past a tighter pattern and report a refusal as a pass.

@@ -129,8 +129,8 @@ macOS 15.7 on an Intel iMac, macOS 26.5 on an Apple Silicon M4 iMac, Fedora
 on an AMD ThinkPad). Input, cursor, HiDPI, navigation, console, cookies,
 script results and command-line switches were verified on every one. These
 results are historical hardware evidence, not checks run by `scripts/ci.py`.
-The CEF 151 DevTools-window regression, RADV crash-notification gap, and Intel
-native-menu popup difference remain host-specific historical caveats.
+The CEF 151 DevTools-window regression and Intel native-menu popup difference
+remain host-specific historical caveats.
 
 The last three untested rows were then taken the same evening, and two of them
 turned out not to work. `set_visible` is verified on Windows and macOS, with
@@ -186,9 +186,10 @@ call before any CEF code runs.
 - A dead renderer is survivable: `ContentProcessTerminated` now carries CEF's
   termination status, and `request_repaint()` is the nudge that gets the
   replacement renderer painting again (navigating alone leaves the host on its
-  pre-crash frame). Verified on Windows and macOS by crashing on purpose and
-  counting frames imported afterwards, 0 without the recovery and non-zero
-  with. On Linux the crash never reaches the host at all; see the footnote in
+  pre-crash frame). Verified on Windows, macOS and AMD/RADV Linux by crashing
+  on purpose and counting frames imported afterwards, 0 without the recovery
+  and non-zero with. On Linux, Weld stops CEF's child processes from dumping
+  core, which is what used to hold the event back; see the footnote in
   `welding/README.md`.
 - The Chrome DevTools Protocol is exposed directly
   (`send_devtools_message` / `poll_devtools_message`), opt-in because CDP is
