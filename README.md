@@ -178,7 +178,7 @@ call before any CEF code runs.
   element and reading back the shape CEF asked for.
 - Cookies and script results are asynchronous. The caller supplies a
   `WebRequestId`, and completions join navigation and page messages in one
-  ordered `poll_web_event` stream. An accepted request settles exactly once;
+  ordered `poll_web_surface_event` stream. An accepted request settles exactly once;
   a synchronous error means it was not accepted.
 - Pages can post strings to the host with `window.ipc.postMessage`, as in wry,
   once the host sets `page_messages`. Each message arrives with the URL of the

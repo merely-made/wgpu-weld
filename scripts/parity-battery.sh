@@ -196,14 +196,14 @@ run_case() {
   # measured platforms. The safe behavior is a deliberate refusal while the
   # process stays alive. CDP is tested separately below.
   if [ "$name" = "devtools" ]; then
-    refusal_line=$(grep -n 'open_devtools() failed:.*DevTools windows are disabled for windowless CEF' "$log" 2>/dev/null | tail -1 | cut -d: -f1)
+    refusal_line=$(grep -n 'open_devtools_window() failed:.*DevTools windows are disabled for windowless CEF' "$log" 2>/dev/null | tail -1 | cut -d: -f1)
     post_refusal_frame=""
     if [ -n "$refusal_line" ]; then
       post_refusal_frame=$(tail -n "+$((refusal_line + 1))" "$log" | grep -m1 -E 'imported (reusable )?frame #' 2>/dev/null)
     fi
     if [ "$code" -eq 0 ] && \
        [ -n "$post_refusal_frame" ] && \
-       ! grep -q 'open_devtools() ok' "$log" 2>/dev/null; then
+       ! grep -q 'open_devtools_window() ok' "$log" 2>/dev/null; then
       pass=$((pass + 1))
       printf '  %-11s PASS  refusal followed by imported frame\n' "$name"
     else
@@ -241,7 +241,7 @@ run_case() {
   fi
 
   # Match the whole line after "failed", not a restricted character class: the
-  # macOS DevTools refusal reads `open_devtools() failed: ...`, and parentheses
+  # macOS DevTools refusal reads `open_devtools_window() failed: ...`, and parentheses
   # are enough to slip past a tighter pattern and report a refusal as a pass.
   # Focus is deferred until the first imported frame, so a move_focus failure
   # is now actionable and belongs in the verdict like every other host call.

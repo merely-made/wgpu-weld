@@ -59,8 +59,8 @@ use winit::{
 
 use welding::{
     CefRuntime, CefRuntimeConfig, CefSandboxMode, CefSurfaceConfig, CefSurfaceEvent,
-    CefSurfaceProducer, EventModifiers, FocusDirection, HostWgpuContext, ImportedTexture, KeyEvent,
-    KeyEventKind, MouseAction, MouseButton, MouseEvent, PopupSurface, WebRequestId,
+    CefSurfaceProducer, EventModifiers, FocusReason, HostWgpuContext, ImportedTexture,
+    KeyEventKind, KeyboardInput, MouseAction, MouseButton, MouseInput, PopupSurface, WebRequestId,
     macos_cef::{MacosCefConfig, MacosCefProducer, PreparedMacosCefProfile},
 };
 
@@ -332,7 +332,7 @@ impl ApplicationHandler for DemoApp {
 
             WindowEvent::ModifiersChanged(m) => {
                 s.mods.shift = m.state().shift_key();
-                s.mods.ctrl = m.state().control_key();
+                s.mods.control = m.state().control_key();
                 s.mods.alt = m.state().alt_key();
                 s.mods.meta = m.state().super_key();
             },
@@ -346,7 +346,7 @@ impl ApplicationHandler for DemoApp {
                 };
                 let vk = keycode_to_vk(kc);
                 if ke.state == ElementState::Pressed {
-                    let _ = s.producer.send_keyboard_input(KeyEvent {
+                    let _ = s.producer.send_keyboard_input(KeyboardInput {
                         kind: KeyEventKind::RawKeyDown,
                         windows_key_code: vk,
                         native_key_code: 0,
@@ -354,7 +354,7 @@ impl ApplicationHandler for DemoApp {
                         modifiers: s.mods,
                     });
                     if let Some(ch) = ke.text.as_ref().and_then(|t| t.chars().next()) {
-                        let _ = s.producer.send_keyboard_input(KeyEvent {
+                        let _ = s.producer.send_keyboard_input(KeyboardInput {
                             kind: KeyEventKind::Char,
                             windows_key_code: vk,
                             native_key_code: 0,
@@ -363,7 +363,7 @@ impl ApplicationHandler for DemoApp {
                         });
                     }
                 } else {
-                    let _ = s.producer.send_keyboard_input(KeyEvent {
+                    let _ = s.producer.send_keyboard_input(KeyboardInput {
                         kind: KeyEventKind::KeyUp,
                         windows_key_code: vk,
                         native_key_code: 0,
@@ -378,7 +378,7 @@ impl ApplicationHandler for DemoApp {
                 if s.frames_imported == 0 {
                     return;
                 }
-                let _ = s.producer.send_mouse_input(MouseEvent {
+                let _ = s.producer.send_mouse_input(MouseInput {
                     x: position.x as i32,
                     y: position.y as i32,
                     button: MouseButton::Left,
@@ -400,18 +400,14 @@ impl ApplicationHandler for DemoApp {
                     MouseAction::Released
                 };
                 match mb {
-                    MouseButton::Left => s.mods.left_mouse_button = state == ElementState::Pressed,
-                    MouseButton::Middle => {
-                        s.mods.middle_mouse_button = state == ElementState::Pressed
-                    },
-                    MouseButton::Right => {
-                        s.mods.right_mouse_button = state == ElementState::Pressed
-                    },
+                    MouseButton::Left => s.mods.left_button = state == ElementState::Pressed,
+                    MouseButton::Middle => s.mods.middle_button = state == ElementState::Pressed,
+                    MouseButton::Right => s.mods.right_button = state == ElementState::Pressed,
                 }
                 if s.frames_imported == 0 {
                     return;
                 }
-                let _ = s.producer.send_mouse_input(MouseEvent {
+                let _ = s.producer.send_mouse_input(MouseInput {
                     x: s.cursor.0 as i32,
                     y: s.cursor.1 as i32,
                     button: mb,
@@ -428,7 +424,7 @@ impl ApplicationHandler for DemoApp {
                     MouseScrollDelta::LineDelta(x, y) => ((x * 20.0) as i32, (y * 20.0) as i32),
                     MouseScrollDelta::PixelDelta(d) => (d.x as i32, d.y as i32),
                 };
-                let _ = s.producer.send_mouse_input(MouseEvent {
+                let _ = s.producer.send_mouse_input(MouseInput {
                     x: s.cursor.0 as i32,
                     y: s.cursor.1 as i32,
                     button: MouseButton::Left,
@@ -610,7 +606,7 @@ impl DemoApp {
 
         if s.focus_pending && !s.focus_attempted && s.frames_imported > 0 {
             s.focus_attempted = true;
-            match s.producer.move_focus(FocusDirection::Forward) {
+            match s.producer.move_focus(FocusReason::Programmatic) {
                 Ok(()) => s.focus_pending = false,
                 Err(err) => log::warn!("deferred move_focus failed: {err}"),
             }
@@ -645,7 +641,7 @@ impl DemoApp {
         }
 
         s.popup_surfaces.tick(&s.host_ctx);
-        while let Some(event) = s.producer.poll_web_event() {
+        while let Some(event) = s.producer.poll_web_surface_event() {
             match event {
                 CefSurfaceEvent::Navigation(event) => {
                     log::info!("nav: {event:?}");

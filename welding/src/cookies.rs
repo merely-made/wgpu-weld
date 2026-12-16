@@ -153,8 +153,8 @@ pub(crate) fn from_cef(c: &cef::Cookie) -> Cookie {
         value: c.value.to_string(),
         domain: c.domain.to_string(),
         path: c.path.to_string(),
-        secure: c.secure != 0,
-        http_only: c.httponly != 0,
+        is_secure: c.secure != 0,
+        is_http_only: c.httponly != 0,
         same_site: match c.same_site {
             cef::CookieSameSite::STRICT_MODE => Some(SameSite::Strict),
             cef::CookieSameSite::LAX_MODE => Some(SameSite::Lax),
@@ -163,7 +163,7 @@ pub(crate) fn from_cef(c: &cef::Cookie) -> Cookie {
         },
         // CEF carries times as basetime microseconds; expose seconds so a host
         // does not have to know that.
-        expires: (c.has_expires != 0).then(|| c.expires.val as f64 / 1_000_000.0),
+        expires_at: (c.has_expires != 0).then(|| c.expires.val as f64 / 1_000_000.0),
         partitioned: false,
     }
 }
@@ -175,11 +175,11 @@ pub(crate) fn to_cef(c: &Cookie) -> cef::Cookie {
         value: c.value.as_str().into(),
         domain: c.domain.as_str().into(),
         path: c.path.as_str().into(),
-        secure: c.secure as _,
-        httponly: c.http_only as _,
-        has_expires: c.expires.is_some() as _,
+        secure: c.is_secure as _,
+        httponly: c.is_http_only as _,
+        has_expires: c.expires_at.is_some() as _,
         expires: cef::Basetime {
-            val: c.expires.map(|e| (e * 1_000_000.0) as i64).unwrap_or(0),
+            val: c.expires_at.map(|e| (e * 1_000_000.0) as i64).unwrap_or(0),
         },
         same_site: match c.same_site {
             Some(SameSite::Strict) => cef::CookieSameSite::STRICT_MODE,

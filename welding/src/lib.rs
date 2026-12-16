@@ -246,13 +246,17 @@ pub use runtime::CefWindowsSandboxContext;
 pub use runtime::{CefLogSeverity, CefRuntime, CefRuntimeConfig, CefSandboxMode};
 pub use surface::{
     BrowserFeatureStatus, CefSurfaceCapabilities, CefSurfaceConfig, CefSurfaceEvent,
-    CefSurfaceMode, CefSurfaceProducer, ContactDevice, ContextMenuTarget, Cookie, CursorShape,
-    DragEventKind, DragFile, DragInput, DragOperations, DragPayload, EventModifiers,
-    FocusDirection, ImeComposition, KeyEvent, KeyEventKind, MouseAction, MouseButton, MouseEvent,
-    NavigationEvent, PopupRect, PopupSurface, ProcessTerminationStatus, SameSite,
-    SnapshotPngCompletion, SnapshotRequestId, TouchInput, TouchPhase, WebRequestId, ZoomCommand,
+    CefSurfaceMode, CefSurfaceProducer, ContextMenuTarget, Cookie, CursorShape, DragEventKind,
+    DragFile, DragInput, DragOperations, DragPayload, EventModifiers, FocusReason, ImeComposition,
+    KeyEventKind, KeyboardInput, MouseAction, MouseButton, MouseInput, NavigationEvent,
+    PointerDevice, PointerInput, PopupRect, PopupSurface, ProcessTerminationStatus, SameSite,
+    SnapshotPngCompletion, SnapshotRequestId, TouchPhase, WebRequestId, ZoomCommand,
 };
 pub use url_scheme::{
     UrlScheme, UrlSchemeBodyPart, UrlSchemeHandler, UrlSchemeRequest, UrlSchemeResponder,
     UrlSchemeResponse, UrlSchemeRoute,
 };
+// scry-names alias begin
+#[allow(deprecated)]
+pub use surface::{ContactDevice, FocusDirection, KeyEvent, MouseEvent, TouchInput};
+// scry-names alias end

@@ -33,8 +33,8 @@ pub type PermissionId = u32;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum PermissionKind {
-    CameraStream,
-    MicStream,
+    Camera,
+    Microphone,
     Geolocation,
     Notifications,
     Clipboard,
@@ -50,6 +50,16 @@ pub enum PermissionKind {
     /// A bit this build does not name, kept so nothing is silently dropped.
     Other(u32),
 }
+
+// scry-names alias begin: 0.15 names, removed in the release after 0.16.
+#[allow(non_upper_case_globals)]
+impl PermissionKind {
+    #[deprecated(since = "0.16.0", note = "renamed to `Camera`")]
+    pub const CameraStream: Self = Self::Camera;
+    #[deprecated(since = "0.16.0", note = "renamed to `Microphone`")]
+    pub const MicStream: Self = Self::Microphone;
+}
+// scry-names alias end
 
 /// CEF's `cef_permission_request_types_t`, as of CEF 147. Read off
 /// `include/internal/cef_types.h` in the distribution rather than guessed;
@@ -72,8 +82,8 @@ pub(crate) fn decode(mask: u32) -> Vec<PermissionKind> {
     let mut out = Vec::new();
     let mut seen = 0u32;
     for (bit, kind) in [
-        (CAMERA_STREAM, PermissionKind::CameraStream),
-        (MIC_STREAM, PermissionKind::MicStream),
+        (CAMERA_STREAM, PermissionKind::Camera),
+        (MIC_STREAM, PermissionKind::Microphone),
         (GEOLOCATION, PermissionKind::Geolocation),
         (NOTIFICATIONS, PermissionKind::Notifications),
         (CLIPBOARD, PermissionKind::Clipboard),
@@ -116,8 +126,8 @@ pub(crate) fn decode_media(mask: u32) -> Vec<PermissionKind> {
     let mut out = Vec::new();
     let mut seen = 0u32;
     for (bit, kind) in [
-        (MEDIA_DEVICE_AUDIO, PermissionKind::MicStream),
-        (MEDIA_DEVICE_VIDEO, PermissionKind::CameraStream),
+        (MEDIA_DEVICE_AUDIO, PermissionKind::Microphone),
+        (MEDIA_DEVICE_VIDEO, PermissionKind::Camera),
         (MEDIA_DESKTOP_AUDIO, PermissionKind::DesktopAudioCapture),
         (MEDIA_DESKTOP_VIDEO, PermissionKind::DesktopVideoCapture),
     ] {
@@ -202,7 +212,7 @@ mod tests {
         // getUserMedia({audio:true}) produced 0x1 on the media callback.
         assert_eq!(decode(0x100), vec![PermissionKind::Geolocation]);
         assert_eq!(decode(1 << 15), vec![PermissionKind::Notifications]);
-        assert_eq!(decode(1 << 2), vec![PermissionKind::CameraStream]);
+        assert_eq!(decode(1 << 2), vec![PermissionKind::Camera]);
     }
 
     #[test]
@@ -211,7 +221,7 @@ mod tests {
         assert_eq!(got.len(), 3);
         assert!(got.contains(&PermissionKind::Geolocation));
         assert!(got.contains(&PermissionKind::Notifications));
-        assert!(got.contains(&PermissionKind::CameraStream));
+        assert!(got.contains(&PermissionKind::Camera));
     }
 
     #[test]

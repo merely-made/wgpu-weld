@@ -217,7 +217,7 @@ implemented but not yet exercised on that platform's hardware.
 
 The W8 tail now has concrete API shapes rather than prospective rows.
 `DragInput` drives an OS-originated drag into the page and `DragStarted` hands
-a page-originated payload to the host's toolkit drag loop; `TouchInput` keeps
+a page-originated payload to the host's toolkit drag loop; `PointerInput` keeps
 contact identifiers and phases intact; `request_snapshot_png` /
 `poll_snapshot_png` return an ID-correlated compositor PNG completion
 asynchronously. Welding admits at most 16 captures awaiting completion or
@@ -471,11 +471,12 @@ For the remaining W8 operations:
 ```rust,ignore
 use welding::{
     DragEventKind, DragInput, DragOperations, DragPayload, EventModifiers,
-    TouchInput, TouchPhase,
+    PointerDevice, PointerInput, TouchPhase,
 };
 
-producer.send_touch_input(TouchInput {
+producer.send_pointer_input(PointerInput {
     id: 1,
+    device: PointerDevice::Touch,
     x: 240.0,
     y: 160.0,
     radius_x: 8.0,
@@ -554,7 +555,7 @@ match event {
 
 `window.ipc` exists before the page's own scripts run, only in the main frame,
 and a page cannot replace it. Anything but a string throws; send structured
-data as JSON. Messages keep their order within `poll_web_event`.
+data as JSON. Messages keep their order within `poll_web_surface_event`.
 `post_web_message` works with or without `page_messages`. A popup surface
 takes the setting from the surface that opened it.
 
@@ -692,7 +693,7 @@ producer.request_script_result(
 )?;
 
 // later, on ordinary ticks:
-while let Some(event) = producer.poll_web_event() {
+while let Some(event) = producer.poll_web_surface_event() {
     match event {
         CefSurfaceEvent::CookiesCompleted { id, result } => { /* ... */ }
         CefSurfaceEvent::ScriptCompleted { id, result } => {
@@ -718,7 +719,7 @@ if let NavigationEvent::ContentProcessTerminated { status, .. } = event {
     if status != ProcessTerminationStatus::OutOfMemory {
         // Somewhere known-good. Reloading re-runs the page that just killed
         // the renderer, which kills its replacement too.
-        producer.navigate_to_url(&home_url)?;
+        producer.load_url(&home_url)?;
         // Painting is change-driven and the fresh renderer has nothing queued
         // for this surface, so without this the host presents its pre-crash
         // frame forever.

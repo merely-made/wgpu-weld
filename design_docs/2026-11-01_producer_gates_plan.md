@@ -309,11 +309,9 @@ Each lands with its probe field and pin test.
   CEF host or browser call (for example `linux_cef/mod.rs:564`, `:899` and their
   twins) is classified against CEF's `ctocpp` wrapper as by-reference-required
   or nullable, required ones are fixed, and the list is in Findings.
-- **Vocabulary drift.** `CursorShape`, focus reasons, key and mouse event shapes
-  and `NavigationEvent` naming differ between Weld and Scry for no load-bearing
-  reason. Done when a table of the differences exists with a decision per item
-  (align or leave); alignment is by convention, not a shared crate, and a
-  breaking change is ridden on the Scry 0.8 train if Q5 says so.
+- **Vocabulary drift.** Done 2026-12-16 (D8): the table in Findings holds a
+  decision per item. Alignment is by convention, not a shared crate. The
+  deprecated aliases go in the release after 0.16.
 - **Module size.** The 600-line ceiling no longer holds (`surface.rs` is over
   1,700 lines); `line-ceiling.toml` lists the exceptions. Done when Q6 is
   decided; the fact is recorded, not acted on.
@@ -339,8 +337,7 @@ transfer. The host owns the directory, page and presentation.
   host-supplied second producer, or a callback-decided policy; the callback
   thread constraint rules out a synchronous host reply on Linux and macOS.
 - **Q4. Composited popup mode.** Build now, on a consumer's request, or drop.
-- **Q5. Vocabulary alignment.** Ride the Scry 0.8 breaking release (a
-  `welding` 0.16) or leave the names diverged.
+- **Q5. Vocabulary alignment.** Settled by D8: aligned, in `welding` 0.16.
 - **Q6. Re-split oversized modules?** On 2026-12-16 six library files exceed 1000
   lines: `surface.rs` 1,741, `windows_cef/mod.rs` 1,579, `macos_cef/mod.rs`
   1,484, `macos_cef/cef_backed.rs` 1,357, `linux_cef/mod.rs` 1,248 and
@@ -351,6 +348,14 @@ transfer. The host owns the directory, page and presentation.
   the claim drop?
 
 ## Decisions
+
+- **D8, names follow Scry's (2026-12-16), settles Q5:** Mark accepted the rename
+  table in Findings. Weld takes Scry's names with deprecated aliases for one
+  release, and keeps `LoadStart`, `LoadEnd` and `LoadError` because they carry
+  status and error codes. Scry takes two of Weld's names, `AddressChanged` and
+  `bytes_received`, in its next breaking release.
+
+  Links: area public API · plans producer_gates · summary Weld takes Scry's public names, with aliases for one release; Scry takes AddressChanged and bytes_received.
 
 - **D7, page messages name their page and are opt-in (2026-12-16), settles
   P9's bridge:** `WebMessage` carries the page's URL. Mark: "if it complies with
@@ -445,6 +450,35 @@ transfer. The host owns the directory, page and presentation.
   every such browser fail on T-PC. Weld now waits for CEF's ready callback.
 - 2026-12-16: the battery's `devtools` case could not pass on Windows, whose demo
   logs "imported reusable frame" where the case looked for "imported frame".
+- 2026-12-16: the public names of `welding` 0.15.1 and `scrying` 0.8.1 compared
+  for P12. Rule: Scry's name wins unless it misleads or the meanings differ.
+
+  | Weld 0.15 | Decision |
+  |---|---|
+  | `navigate_to_url`, `navigate_to_string` | `load_url`, `load_html`. Scry's `navigate_to_*` block until completion; Weld's never did |
+  | `poll_web_event`, `surface_mode`, `open_devtools` | `poll_web_surface_event`, `mode`, `open_devtools_window` |
+  | `MouseEvent`, `KeyEvent` | `MouseInput`, `KeyboardInput`; Weld's fields keep their shape |
+  | `FocusDirection::{Forward, Backward}` | `FocusReason::{Programmatic, Next, Previous}`; CEF's `set_focus` takes neither |
+  | `PermissionKind::{CameraStream, MicStream}` | `Camera`, `Microphone` |
+  | `EventModifiers`: `ctrl`, `*_mouse_button` | `control`, `*_button` |
+  | `Cookie`: `secure`, `http_only`, `expires` | `is_secure`, `is_http_only`, `expires_at` |
+  | `AuthChallenged.origin_url` | `url`; `scheme` stays, since Scry's `auth_method` carries platform constants |
+  | `windows_key_code` | leave: Weld takes Windows codes everywhere, Scry's `virtual_key_code` is native on macOS and Linux |
+  | `KeyEventKind` variants | leave: CEF needs `Char` events |
+  | `Cef*` type prefixes, `WeldError`, `BrowserFeatureStatus` | leave: a host may use both crates, and the payloads differ |
+  | `CursorShape`, `SameSite`, `WebRequestId`, `DragEventKind` | already match |
+  | P11's `UrlSchemeResponse`, `NewWindowRequested` | already match; Weld adds `status` and `user_gesture` |
+  | P11's `UrlSchemeHandler`, popup policy types | leave: Weld's handler answers a whole request, perhaps later, where Scry's `UrlSchemeHandlerFn` maps a URL to a response; Scry has no popup policy |
+  | `LoadStart`, `LoadEnd`, `LoadError` | leave (D8): they carry status and error codes that Scry's `Completed` drops |
+  | `TouchInput`, `ContactDevice`, `send_touch_input` | `PointerInput`, `PointerDevice`, `send_pointer_input`; `TouchPhase` stays |
+  | Scry's `SourceChanged`, `bytes_written` | Scry moves to Weld's `AddressChanged`, `bytes_received` |
+  | P9's `WebMessage { message, url }` | open, with Mark: Scry's `WebMessage(String)` does not name the sending page |
+
+  Methods, types and unit variants keep deprecated aliases for one release.
+  Renamed fields cannot.
+- 2026-12-16: `navigate_to_string` passed its content to CEF's `load_url` on all
+  three producers, so inline HTML was treated as an address. `load_html` sends a
+  `data:` URL instead.
 - 2026-12-12: Each platform's `cef_backed.rs` checked `is_interrupted`
   only under `is_complete`. CEF exposes these as separate states. An
   interrupted-only item could stay active after its last update.

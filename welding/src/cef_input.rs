@@ -5,7 +5,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 use crate::surface::{
-    EventModifiers, FocusDirection, KeyEvent, KeyEventKind, MouseAction, MouseButton, MouseEvent,
+    EventModifiers, FocusReason, KeyEventKind, KeyboardInput, MouseAction, MouseButton, MouseInput,
 };
 /// CEF input translation: weld surface types → cef BrowserHost send methods.
 ///
@@ -27,19 +27,19 @@ fn modifiers(m: EventModifiers) -> u32 {
     if m.shift {
         f |= EVENTFLAG_SHIFT_DOWN;
     }
-    if m.ctrl {
+    if m.control {
         f |= EVENTFLAG_CONTROL_DOWN;
     }
     if m.alt {
         f |= EVENTFLAG_ALT_DOWN;
     }
-    if m.left_mouse_button {
+    if m.left_button {
         f |= EVENTFLAG_LEFT_MOUSE_BUTTON;
     }
-    if m.middle_mouse_button {
+    if m.middle_button {
         f |= EVENTFLAG_MIDDLE_MOUSE_BUTTON;
     }
-    if m.right_mouse_button {
+    if m.right_button {
         f |= EVENTFLAG_RIGHT_MOUSE_BUTTON;
     }
     if m.meta {
@@ -48,7 +48,7 @@ fn modifiers(m: EventModifiers) -> u32 {
     f
 }
 
-pub fn send_mouse(host: &cef::BrowserHost, ev: &MouseEvent) {
+pub fn send_mouse(host: &cef::BrowserHost, ev: &MouseInput) {
     let cef_ev = cef::MouseEvent {
         x: ev.x,
         y: ev.y,
@@ -80,7 +80,7 @@ fn cef_button(b: MouseButton) -> cef::MouseButtonType {
 }
 
 #[rustfmt::skip]
-pub fn send_key(host: &cef::BrowserHost, ev: &KeyEvent) {
+pub fn send_key(host: &cef::BrowserHost, ev: &KeyboardInput) {
     let type_ = match ev.kind {
         KeyEventKind::RawKeyDown => cef::KeyEventType::RAWKEYDOWN,
         KeyEventKind::KeyDown    => cef::KeyEventType::KEYDOWN,
@@ -100,8 +100,28 @@ pub fn send_key(host: &cef::BrowserHost, ev: &KeyEvent) {
     host.send_key_event(Some(&cef_ev));
 }
 
-/// Give input focus to the browser. Direction is unused by CEF's `set_focus`;
+/// Give input focus to the browser. The reason is unused by CEF's `set_focus`;
 /// use `send_keyboard_input` with Tab/Shift-Tab for in-page focus cycling.
-pub fn set_focus(host: &cef::BrowserHost, _direction: FocusDirection) {
+pub fn set_focus(host: &cef::BrowserHost, _reason: FocusReason) {
     host.set_focus(1);
+}
+
+/// CEF has no load-string call, so inline HTML travels as a `data:` URL.
+pub fn html_data_url(html: &str) -> String {
+    use base64::Engine as _;
+    format!(
+        "data:text/html;charset=utf-8;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(html)
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn inline_html_survives_url_syntax_and_non_ascii() {
+        assert_eq!(
+            super::html_data_url("<p>#%é</p>"),
+            "data:text/html;charset=utf-8;base64,PHA+IyXDqTwvcD4="
+        );
+    }
 }

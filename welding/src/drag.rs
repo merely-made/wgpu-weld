@@ -11,8 +11,8 @@ use cef::{ImplBrowserHost, ImplDragData};
 use crate::{
     WeldError,
     surface::{
-        ContactDevice, DragEventKind, DragFile, DragInput, DragOperations, DragPayload,
-        EventModifiers, TouchInput, TouchPhase,
+        DragEventKind, DragFile, DragInput, DragOperations, DragPayload, EventModifiers,
+        PointerDevice, PointerInput, TouchPhase,
     },
 };
 
@@ -29,19 +29,19 @@ fn modifiers(modifiers: EventModifiers) -> u32 {
     if modifiers.shift {
         flags |= EVENTFLAG_SHIFT_DOWN;
     }
-    if modifiers.ctrl {
+    if modifiers.control {
         flags |= EVENTFLAG_CONTROL_DOWN;
     }
     if modifiers.alt {
         flags |= EVENTFLAG_ALT_DOWN;
     }
-    if modifiers.left_mouse_button {
+    if modifiers.left_button {
         flags |= EVENTFLAG_LEFT_MOUSE_BUTTON;
     }
-    if modifiers.middle_mouse_button {
+    if modifiers.middle_button {
         flags |= EVENTFLAG_MIDDLE_MOUSE_BUTTON;
     }
-    if modifiers.right_mouse_button {
+    if modifiers.right_button {
         flags |= EVENTFLAG_RIGHT_MOUSE_BUTTON;
     }
     if modifiers.meta {
@@ -54,7 +54,7 @@ fn operations(operations: DragOperations) -> cef::DragOperationsMask {
     cef::DragOperationsMask::from(cef::sys::cef_drag_operations_mask_t(operations.0 as _))
 }
 
-pub(crate) fn send_touch(host: &cef::BrowserHost, event: TouchInput, scale: f32) {
+pub(crate) fn send_touch(host: &cef::BrowserHost, event: PointerInput, scale: f32) {
     let phase = match event.phase {
         TouchPhase::Started => cef::TouchEventType::PRESSED,
         TouchPhase::Moved => cef::TouchEventType::MOVED,
@@ -72,8 +72,8 @@ pub(crate) fn send_touch(host: &cef::BrowserHost, event: TouchInput, scale: f32)
         type_: phase,
         modifiers: modifiers(event.modifiers),
         pointer_type: match event.device {
-            ContactDevice::Touch => cef::PointerType::TOUCH,
-            ContactDevice::Pen => cef::PointerType::PEN,
+            PointerDevice::Touch => cef::PointerType::TOUCH,
+            PointerDevice::Pen => cef::PointerType::PEN,
         },
     };
     host.send_touch_event(Some(&event));

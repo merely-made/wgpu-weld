@@ -39,8 +39,8 @@ use std::{
 
 use welding::{
     CefSurfaceProducer, DragEventKind, DragFile, DragInput, DragOperations, DragPayload,
-    EventModifiers, FocusDirection, KeyEvent, KeyEventKind, MouseAction, MouseButton, MouseEvent,
-    NavigationEvent, ProcessTerminationStatus, TouchInput, TouchPhase,
+    EventModifiers, FocusReason, KeyEventKind, KeyboardInput, MouseAction, MouseButton, MouseInput,
+    NavigationEvent, PointerInput, ProcessTerminationStatus, TouchPhase,
 };
 
 /// Wait after the page is ready before acting: the first paint can land before
@@ -180,7 +180,7 @@ impl ScriptedInput {
         {
             self.crashed = true;
             eprintln!("weld demo: navigating to chrome://crash on purpose");
-            let _ = producer.navigate_to_url("chrome://crash");
+            let _ = producer.load_url("chrome://crash");
         }
         if started.elapsed() < SETTLE + GAP * self.stage {
             return;
@@ -212,13 +212,13 @@ impl ScriptedInput {
         );
         // A window launched without activation never sees Focused(true), and
         // CEF routes hover, cursor and key updates only to a focused browser.
-        let _ = producer.move_focus(FocusDirection::Forward);
+        let _ = producer.move_focus(FocusReason::Programmatic);
         for action in [
             MouseAction::Moved,
             MouseAction::Pressed,
             MouseAction::Released,
         ] {
-            let _ = producer.send_mouse_input(MouseEvent {
+            let _ = producer.send_mouse_input(MouseInput {
                 x,
                 y,
                 button: MouseButton::Left,
@@ -232,9 +232,9 @@ impl ScriptedInput {
         let Some((x, y)) = self.touch_at else { return };
         eprintln!("weld demo: scripted touch at {x},{y}");
         for (phase, pressure) in [(TouchPhase::Started, 1.0), (TouchPhase::Ended, 0.0)] {
-            if let Err(e) = producer.send_touch_input(TouchInput {
+            if let Err(e) = producer.send_pointer_input(PointerInput {
                 id: 1,
-                device: welding::ContactDevice::Touch,
+                device: welding::PointerDevice::Touch,
                 x: x as f32,
                 y: y as f32,
                 radius_x: 8.0,
@@ -289,10 +289,10 @@ impl ScriptedInput {
             (x1, y1, MouseAction::Moved),
         ] {
             let modifiers = EventModifiers {
-                left_mouse_button: action != MouseAction::Moved || (x, y) == (x1, y1),
+                left_button: action != MouseAction::Moved || (x, y) == (x1, y1),
                 ..Default::default()
             };
-            if let Err(e) = producer.send_mouse_input(MouseEvent {
+            if let Err(e) = producer.send_mouse_input(MouseInput {
                 x,
                 y,
                 button: MouseButton::Left,
@@ -309,7 +309,7 @@ impl ScriptedInput {
         let Some(delta_y) = self.wheel else { return };
         let (x, y) = self.click_at.unwrap_or((10, 10));
         eprintln!("weld demo: scripted wheel dy={delta_y}");
-        let _ = producer.send_mouse_input(MouseEvent {
+        let _ = producer.send_mouse_input(MouseInput {
             x,
             y,
             button: MouseButton::Left,
@@ -332,7 +332,7 @@ impl ScriptedInput {
             KeyEventKind::Char,
             KeyEventKind::KeyUp,
         ] {
-            let _ = producer.send_keyboard_input(KeyEvent {
+            let _ = producer.send_keyboard_input(KeyboardInput {
                 kind,
                 windows_key_code: vk,
                 native_key_code: 0,
@@ -402,7 +402,7 @@ impl ScriptedInput {
             MouseAction::Pressed,
             MouseAction::Released,
         ] {
-            let _ = producer.send_mouse_input(MouseEvent {
+            let _ = producer.send_mouse_input(MouseInput {
                 x,
                 y,
                 button: MouseButton::Right,
@@ -416,9 +416,9 @@ impl ScriptedInput {
         if !self.devtools {
             return;
         }
-        match producer.open_devtools() {
-            Ok(()) => eprintln!("weld demo: open_devtools() ok"),
-            Err(e) => eprintln!("weld demo: open_devtools() failed: {e}"),
+        match producer.open_devtools_window() {
+            Ok(()) => eprintln!("weld demo: open_devtools_window() ok"),
+            Err(e) => eprintln!("weld demo: open_devtools_window() failed: {e}"),
         }
     }
 }
@@ -536,7 +536,7 @@ pub fn recover_if_crashed<P: CefSurfaceProducer + ?Sized>(
         return;
     }
     eprintln!("weld demo: recovering from {status:?}");
-    if let Err(e) = producer.navigate_to_url(url) {
+    if let Err(e) = producer.load_url(url) {
         eprintln!("weld demo: recovery navigation failed: {e}");
     }
     if let Err(e) = producer.request_repaint() {

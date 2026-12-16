@@ -174,7 +174,7 @@ impl<P: CefSurfaceProducer> PopupSurfaces<P> {
                 Ok(None) => {},
                 Err(error) => eprintln!("weld demo: popup surface #{id} frame failed: {error}"),
             }
-            while let Some(event) = popup.producer.poll_web_event() {
+            while let Some(event) = popup.producer.poll_web_surface_event() {
                 match event {
                     CefSurfaceEvent::Navigation(event) => {
                         eprintln!("weld demo: popup surface #{id} {event:?}");

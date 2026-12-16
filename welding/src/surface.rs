@@ -56,7 +56,7 @@ pub struct SnapshotPngCompletion {
 ///
 /// Welding never allocates or interprets this value. A host can use one ID
 /// space across surfaces and recover its own request context when the matching
-/// completion arrives through [`CefSurfaceProducer::poll_web_event`].
+/// completion arrives through [`CefSurfaceProducer::poll_web_surface_event`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct WebRequestId(u64);
 
@@ -544,10 +544,10 @@ pub struct Cookie {
     pub value: String,
     pub domain: String,
     pub path: String,
-    pub secure: bool,
-    pub http_only: bool,
+    pub is_secure: bool,
+    pub is_http_only: bool,
     pub same_site: Option<SameSite>,
-    pub expires: Option<f64>,
+    pub expires_at: Option<f64>,
     pub partitioned: bool,
 }
 
@@ -776,7 +776,7 @@ impl CefSurfaceConfig {
 ///
 /// For single-platform code, use the [`crate::PlatformCefProducer`] alias.
 pub trait CefSurfaceProducer {
-    fn surface_mode(&self) -> CefSurfaceMode;
+    fn mode(&self) -> CefSurfaceMode;
 
     /// The transfer policy configured at producer creation.
     fn frame_transfer(&self) -> crate::FrameTransfer {
@@ -816,7 +816,7 @@ pub trait CefSurfaceProducer {
         ctx: &HostWgpuContext,
     ) -> Result<Option<(ImportedTexture, CefSurfaceMode)>, WeldError> {
         let frame = self.acquire_frame(ctx)?;
-        Ok(frame.map(|texture| (texture, self.surface_mode())))
+        Ok(frame.map(|texture| (texture, self.mode())))
     }
 
     /// Acquire a Windows DX12 frame from Weld's bounded reusable destination
@@ -929,8 +929,14 @@ pub trait CefSurfaceProducer {
         1.0
     }
 
-    fn navigate_to_url(&mut self, url: &str) -> Result<(), WeldError>;
-    fn navigate_to_string(&mut self, content: &str, mime_type: &str) -> Result<(), WeldError>;
+    /// Start loading a URL and return without waiting for it.
+    fn load_url(&mut self, url: &str) -> Result<(), WeldError>;
+
+    /// Start loading inline HTML and return without waiting for it.
+    ///
+    /// The document travels as a `data:` URL: its origin is opaque, relative
+    /// links have no base, and Chromium's URL length limit applies.
+    fn load_html(&mut self, html: &str) -> Result<(), WeldError>;
     fn reload(&mut self) -> Result<(), WeldError>;
 
     /// Send one Chrome DevTools Protocol message, as JSON.
@@ -1185,14 +1191,14 @@ pub trait CefSurfaceProducer {
     fn go_back(&mut self) -> Result<(), WeldError>;
     fn go_forward(&mut self) -> Result<(), WeldError>;
 
-    fn send_mouse_input(&mut self, event: MouseEvent) -> Result<(), WeldError>;
+    fn send_mouse_input(&mut self, event: MouseInput) -> Result<(), WeldError>;
 
-    /// Forward one physical-pixel touch contact to Chromium.
+    /// Forward one physical-pixel touch or pen contact to Chromium.
     ///
     /// Touch ids distinguish simultaneous contacts. A host must finish every
     /// started id with [`TouchPhase::Ended`] or [`TouchPhase::Cancelled`]; CEF
     /// otherwise retains a pressed contact just like a window system would.
-    fn send_touch_input(&mut self, _event: TouchInput) -> Result<(), WeldError> {
+    fn send_pointer_input(&mut self, _event: PointerInput) -> Result<(), WeldError> {
         Err(WeldError::PlatformUnsupported(
             "touch input is not wired for this producer",
         ))
@@ -1227,8 +1233,8 @@ pub trait CefSurfaceProducer {
         ))
     }
 
-    fn send_keyboard_input(&mut self, event: KeyEvent) -> Result<(), WeldError>;
-    fn move_focus(&mut self, direction: FocusDirection) -> Result<(), WeldError>;
+    fn send_keyboard_input(&mut self, event: KeyboardInput) -> Result<(), WeldError>;
+    fn move_focus(&mut self, reason: FocusReason) -> Result<(), WeldError>;
 
     /// Deliver a string to the page as a `message` event on `window`, with
     /// `event.data` holding the string and `event.origin` set to `"weld"`.
@@ -1236,7 +1242,7 @@ pub trait CefSurfaceProducer {
     fn post_web_message(&mut self, message: &str) -> Result<(), WeldError>;
 
     /// Take the next browser callback in producer-observed order.
-    fn poll_web_event(&mut self) -> Option<CefSurfaceEvent>;
+    fn poll_web_surface_event(&mut self) -> Option<CefSurfaceEvent>;
 
     /// Execute a JavaScript expression in the browser's main frame. CEF
     /// provides this natively (`cef_frame_t::execute_java_script`) without
@@ -1246,7 +1252,7 @@ pub trait CefSurfaceProducer {
     /// Evaluate `script` and return its value later under caller-minted `id`.
     ///
     /// The answer arrives through
-    /// [`poll_web_event`](Self::poll_web_event), because the value has
+    /// [`poll_web_surface_event`](Self::poll_web_surface_event), because the value has
     /// to be fetched from the renderer process over CEF's process-message
     /// channel. A blocking call would wait on the very loop that carries the
     /// reply.
@@ -1272,7 +1278,7 @@ pub trait CefSurfaceProducer {
 
     /// Start reading cookies. `url` of `None` reads the whole store.
     ///
-    /// The answer arrives later through [`poll_web_event`](Self::poll_web_event);
+    /// The answer arrives later through [`poll_web_surface_event`](Self::poll_web_surface_event);
     /// CEF delivers cookies through a visitor, one at a time, and on Linux and
     /// macOS the calling thread is CEF's own UI thread, so a blocking getter
     /// would wait on the loop that produces the answer.
@@ -1290,7 +1296,7 @@ pub trait CefSurfaceProducer {
         ))
     }
 
-    fn open_devtools(&self) -> Result<(), WeldError>;
+    fn open_devtools_window(&self) -> Result<(), WeldError>;
 
     /// CEF-internal browser identifier. Useful for routing multi-browser
     /// callback events in the `CefClient` vtable.
@@ -1305,12 +1311,72 @@ pub trait CefSurfaceProducer {
     }
 
     fn close(&mut self) -> Result<(), WeldError>;
+
+    // scry-names alias begin: 0.15 names, removed in the release after 0.16.
+    #[deprecated(since = "0.16.0", note = "renamed to `mode`")]
+    fn surface_mode(&self) -> CefSurfaceMode {
+        self.mode()
+    }
+
+    #[deprecated(since = "0.16.0", note = "renamed to `load_url`")]
+    fn navigate_to_url(&mut self, url: &str) -> Result<(), WeldError> {
+        self.load_url(url)
+    }
+
+    #[deprecated(
+        since = "0.16.0",
+        note = "renamed to `load_html`; the MIME type was never used"
+    )]
+    fn navigate_to_string(&mut self, content: &str, _mime_type: &str) -> Result<(), WeldError> {
+        self.load_html(content)
+    }
+
+    #[deprecated(since = "0.16.0", note = "renamed to `poll_web_surface_event`")]
+    fn poll_web_event(&mut self) -> Option<CefSurfaceEvent> {
+        self.poll_web_surface_event()
+    }
+
+    #[deprecated(since = "0.16.0", note = "renamed to `open_devtools_window`")]
+    fn open_devtools(&self) -> Result<(), WeldError> {
+        self.open_devtools_window()
+    }
+
+    #[deprecated(since = "0.16.0", note = "renamed to `send_pointer_input`")]
+    fn send_touch_input(&mut self, event: PointerInput) -> Result<(), WeldError> {
+        self.send_pointer_input(event)
+    }
+    // scry-names alias end
 }
+
+// scry-names alias begin: 0.15 names, removed in the release after 0.16.
+#[deprecated(since = "0.16.0", note = "renamed to `MouseInput`")]
+pub type MouseEvent = MouseInput;
+
+#[deprecated(since = "0.16.0", note = "renamed to `KeyboardInput`")]
+pub type KeyEvent = KeyboardInput;
+
+#[deprecated(since = "0.16.0", note = "renamed to `FocusReason`")]
+pub type FocusDirection = FocusReason;
+
+#[deprecated(since = "0.16.0", note = "renamed to `PointerInput`")]
+pub type TouchInput = PointerInput;
+
+#[deprecated(since = "0.16.0", note = "renamed to `PointerDevice`")]
+pub type ContactDevice = PointerDevice;
+
+#[allow(non_upper_case_globals)]
+impl FocusReason {
+    #[deprecated(since = "0.16.0", note = "renamed to `Next`")]
+    pub const Forward: Self = Self::Next;
+    #[deprecated(since = "0.16.0", note = "renamed to `Previous`")]
+    pub const Backward: Self = Self::Previous;
+}
+// scry-names alias end
 
 // ── Input event types ────────────────────────────────────────────────────────
 
 #[derive(Clone, Debug)]
-pub struct MouseEvent {
+pub struct MouseInput {
     pub x: i32,
     pub y: i32,
     pub button: MouseButton,
@@ -1334,7 +1400,7 @@ pub enum MouseAction {
 }
 
 #[derive(Clone, Debug)]
-pub struct KeyEvent {
+pub struct KeyboardInput {
     pub kind: KeyEventKind,
     pub windows_key_code: i32,
     pub native_key_code: i32,
@@ -1353,26 +1419,26 @@ pub enum KeyEventKind {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct EventModifiers {
     pub shift: bool,
-    pub ctrl: bool,
+    pub control: bool,
     pub alt: bool,
     pub meta: bool,
     /// Buttons currently held while this input event is delivered. CEF needs
     /// these on move events to distinguish a page drag from a hover.
-    pub left_mouse_button: bool,
-    pub middle_mouse_button: bool,
-    pub right_mouse_button: bool,
+    pub left_button: bool,
+    pub middle_button: bool,
+    pub right_button: bool,
 }
 
-/// One direct-touch contact. Coordinates and radii are **physical** pixels
+/// One direct touch or pen contact. Coordinates and radii are **physical** pixels
 /// relative to the webview's top-left; welding converts them to the DIP units
 /// CEF expects at the boundary.
 #[derive(Clone, Copy, Debug)]
-pub struct TouchInput {
+pub struct PointerInput {
     /// A non-negative contact id. Distinct live contacts need distinct ids.
     pub id: i32,
     /// CEF routes touch and pen contacts through the same event API but needs
     /// the Pointer Events device kind to preserve DOM `pointerType`.
-    pub device: ContactDevice,
+    pub device: PointerDevice,
     pub x: f32,
     pub y: f32,
     pub radius_x: f32,
@@ -1387,7 +1453,7 @@ pub struct TouchInput {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ContactDevice {
+pub enum PointerDevice {
     Touch,
     Pen,
 }
@@ -1568,9 +1634,14 @@ pub enum ProcessTerminationStatus {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum FocusDirection {
-    Forward,
-    Backward,
+#[non_exhaustive]
+pub enum FocusReason {
+    /// The host handed focus over, for example after a click.
+    Programmatic,
+    /// The user tabbed forward into the webview.
+    Next,
+    /// The user shift-tabbed into the webview.
+    Previous,
 }
 
 // ── Navigation event ─────────────────────────────────────────────────────────
@@ -1738,7 +1809,7 @@ pub enum NavigationEvent {
     AuthChallenged {
         id: AuthId,
         /// The URL whose load triggered the challenge.
-        origin_url: String,
+        url: String,
         /// Host the credentials are for.
         host: String,
         port: u16,

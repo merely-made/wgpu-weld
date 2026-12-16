@@ -805,7 +805,7 @@ cef::wrap_request_handler! {
                 let id = self.auth.next_id();
                 let event = crate::surface::NavigationEvent::AuthChallenged {
                     id,
-                    origin_url: origin_url.map(|s| s.to_string()).unwrap_or_default(),
+                    url: origin_url.map(|s| s.to_string()).unwrap_or_default(),
                     host: host.map(|s| s.to_string()).unwrap_or_default(),
                     port: port.clamp(0, u16::MAX as _) as u16,
                     realm: realm.map(|s| s.to_string()).unwrap_or_default(),

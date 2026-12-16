@@ -38,8 +38,8 @@ use crate::{
     native_frame::{Dx12SharedTexture, HostWgpuContext, ImportedTexture, NativeFrame},
     runtime::CefRuntime,
     surface::{
-        CefSurfaceConfig, CefSurfaceEvent, CefSurfaceMode, CefSurfaceProducer, FocusDirection,
-        KeyEvent, MouseEvent, WebEventQueue, WebRequestId,
+        CefSurfaceConfig, CefSurfaceEvent, CefSurfaceMode, CefSurfaceProducer, FocusReason,
+        KeyboardInput, MouseInput, WebEventQueue, WebRequestId,
     },
 };
 
@@ -599,7 +599,7 @@ impl CefSurfaceProducer for WindowsCefProducer {
         self.frame_transfer
     }
 
-    fn surface_mode(&self) -> CefSurfaceMode {
+    fn mode(&self) -> CefSurfaceMode {
         #[cfg(feature = "cef-runtime")]
         if !self.accelerated_enabled {
             return CefSurfaceMode::CpuPaint;
@@ -1098,7 +1098,7 @@ impl CefSurfaceProducer for WindowsCefProducer {
         }
     }
 
-    fn navigate_to_url(&mut self, url: &str) -> Result<(), WeldError> {
+    fn load_url(&mut self, url: &str) -> Result<(), WeldError> {
         #[cfg(feature = "cef-runtime")]
         if let Some(frame) = self.browser().and_then(|browser| browser.main_frame()) {
             frame.load_url(Some(&url.into()));
@@ -1107,13 +1107,13 @@ impl CefSurfaceProducer for WindowsCefProducer {
         Err(pending("cef_frame_t::load_url"))
     }
 
-    fn navigate_to_string(&mut self, content: &str, _mime_type: &str) -> Result<(), WeldError> {
+    fn load_html(&mut self, html: &str) -> Result<(), WeldError> {
         #[cfg(feature = "cef-runtime")]
         if let Some(frame) = self.browser().and_then(|browser| browser.main_frame()) {
-            frame.load_url(Some(&content.into()));
+            frame.load_url(Some(&crate::cef_input::html_data_url(html).as_str().into()));
             return Ok(());
         }
-        Err(pending("cef_frame_t::load_string"))
+        Err(pending("cef_frame_t::load_url"))
     }
 
     fn request_repaint(&mut self) -> Result<(), WeldError> {
@@ -1425,20 +1425,20 @@ impl CefSurfaceProducer for WindowsCefProducer {
         Err(pending("cef_browser_t::go_forward"))
     }
 
-    fn send_mouse_input(&mut self, event: MouseEvent) -> Result<(), WeldError> {
+    fn send_mouse_input(&mut self, event: MouseInput) -> Result<(), WeldError> {
         #[cfg(feature = "cef-runtime")]
         if let Some(host) = self.browser().and_then(|browser| browser.host()) {
             // Hosts speak physical pixels; CEF wants DIP. Skipping this makes
             // every click land at the wrong place on a scaled display.
             let (x, y) = self.metrics.lock().unwrap().point_to_dip(event.x, event.y);
-            let event = MouseEvent { x, y, ..event };
+            let event = MouseInput { x, y, ..event };
             crate::cef_input::send_mouse(&host, &event);
             return Ok(());
         }
         Err(pending("cef_browser_host_t mouse input"))
     }
 
-    fn send_touch_input(&mut self, event: crate::TouchInput) -> Result<(), WeldError> {
+    fn send_pointer_input(&mut self, event: crate::PointerInput) -> Result<(), WeldError> {
         #[cfg(feature = "cef-runtime")]
         if let Some(host) = self.browser().and_then(|browser| browser.host()) {
             let scale = self.metrics.lock().unwrap().scale();
@@ -1472,7 +1472,7 @@ impl CefSurfaceProducer for WindowsCefProducer {
         Err(pending("cef_browser_host_t drag source completion"))
     }
 
-    fn send_keyboard_input(&mut self, event: KeyEvent) -> Result<(), WeldError> {
+    fn send_keyboard_input(&mut self, event: KeyboardInput) -> Result<(), WeldError> {
         #[cfg(feature = "cef-runtime")]
         if let Some(host) = self.browser().and_then(|browser| browser.host()) {
             crate::cef_input::send_key(&host, &event);
@@ -1481,10 +1481,10 @@ impl CefSurfaceProducer for WindowsCefProducer {
         Err(pending("cef_browser_host_t::send_key_event"))
     }
 
-    fn move_focus(&mut self, direction: FocusDirection) -> Result<(), WeldError> {
+    fn move_focus(&mut self, reason: FocusReason) -> Result<(), WeldError> {
         #[cfg(feature = "cef-runtime")]
         if let Some(host) = self.browser().and_then(|browser| browser.host()) {
-            crate::cef_input::set_focus(&host, direction);
+            crate::cef_input::set_focus(&host, reason);
             return Ok(());
         }
         Err(pending("cef_browser_host_t::set_focus"))
@@ -1500,7 +1500,7 @@ impl CefSurfaceProducer for WindowsCefProducer {
         self.execute_script(&script, "weld://post_web_message")
     }
 
-    fn poll_web_event(&mut self) -> Option<CefSurfaceEvent> {
+    fn poll_web_surface_event(&mut self) -> Option<CefSurfaceEvent> {
         self.events.poll()
     }
 
@@ -1515,7 +1515,7 @@ impl CefSurfaceProducer for WindowsCefProducer {
         Err(pending("cef_frame_t::execute_java_script"))
     }
 
-    fn open_devtools(&self) -> Result<(), WeldError> {
+    fn open_devtools_window(&self) -> Result<(), WeldError> {
         Err(WeldError::PlatformUnsupported(
             crate::surface::CEF_OSR_DEVTOOLS_REASON,
         ))
