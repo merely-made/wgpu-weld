@@ -121,6 +121,17 @@ PASS or a listed SKIP on every case with no FAIL, with the popup behaviour
 recorded per macOS generation. Receipts name the CEF build each host measured.
 P3 still owns the Linux session preflight.
 
+| host, CEF 156.0.31 | battery | date |
+| --- | --- | --- |
+| Windows 11, RTX 4060 | 18 pass | 2026-12-16 |
+| macOS 26, M4 iMac | 18 pass, `<select>` popup included | 2026-12-16 |
+| Fedora, AMD Renoir / RADV (XWayland) | 17 pass, `crash` skipped (P5) | 2026-12-16 |
+| macOS 15.8, Intel iMac | 14 pass, `popup` skipped, 3 fail | 2026-11-25, before `97bef6b` |
+
+Open: the Intel iMac. Its three failures outlived the launcher at exit, and
+`97bef6b` has since made the demo wait for the browser to close before shutting
+CEF down. It needs a rerun from a logged-in `markik` desktop.
+
 ### P3. RADV native session-preflight acceptance as a local-script gate
 
 The 2026-10-05 repair (`5327970`) replaced a stale logind session-ID assertion
@@ -363,13 +374,22 @@ transfer. The host owns the directory, page and presentation.
 
 ## Findings
 
-- 2026-12-16: CEF 156 on Windows never called `GetAuthCredentials`. With and
-  without `handle_auth_challenges`, a top-level 401 failed with
-  `ERR_INVALID_AUTH_CREDENTIALS`, as did a proxy 407 (tried with answering on).
-  A 401 on a fetch left the promise pending in both modes, and one on an iframe
-  never finished loading, so the documented decline does not reach those
-  requests either. The probe server logged each request arriving without
-  credentials, and other CEF events arrived normally in the same runs.
+- 2026-12-16: CEF 156 never called `GetAuthCredentials` on Windows, the M4 or
+  AMD Linux. A top-level 401 and a proxy 407 failed with
+  `ERR_INVALID_AUTH_CREDENTIALS`. A 401 on a fetch left the promise pending,
+  and one on an iframe never finished loading. On Windows the top-level and
+  fetch cases were repeated with `handle_auth_challenges` off and did the same,
+  so the documented decline does not reach those requests either. The probe
+  server logged each request arriving without credentials, and other CEF events
+  arrived normally in the same runs.
+- 2026-12-16: on AMD Linux a page that fails on a proxy 407 can crash CEF 156 at
+  shutdown: 7 of 9 runs ended in SIGSEGV inside `CefShutdown`, destroying a
+  Chromium `StatusIconWidget`. None of 16 control runs did (default page, a
+  `data:` page behind the same proxy, an unreachable proxy, a `data:` page with
+  no proxy). Cause not found; it looks like UI Chromium made for the challenge.
+- 2026-12-16: the parity battery's DevTools case failed on Windows only because
+  it looked for `imported frame #`, and Windows now logs `imported reusable
+  frame #`. The refusal itself worked; the check accepts both.
 - 2026-12-16: `welding/Cargo.toml` requires `grafting` 0.6.2 and a fresh
   resolve takes 0.6.5. This replaces the 0.6.0 entry below.
 - 2026-12-12: Each platform's `cef_backed.rs` checked `is_interrupted`
@@ -431,6 +451,9 @@ transfer. The host owns the directory, page and presentation.
 
 ## Progress
 
+- 2026-12-16: P1 and P6 closed. `scripts/ci.py` passed in full on Windows, AMD
+  Linux, the M4 and the Intel iMac. P2's battery ran on three of four hosts.
+  P7 re-measured on CEF 156. The macOS print probe now reports `Partial`.
 - 2026-11-01: cut from the producer parity plan and the CEF accelerated OSR
   plan after a closure audit; both archived whole in `archive_docs/2026-11-01/`
   with corrections marked "Archive note". Draft awaiting the maintainer's review;

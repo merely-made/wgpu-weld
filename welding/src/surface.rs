@@ -305,8 +305,8 @@ impl CefSurfaceCapabilities {
             // `cancel_download` says so plainly when the directory is unset.
             downloads: BrowserFeatureStatus::Supported,
             // The handler is registered and the answer path is implemented,
-            // but CEF has never been seen to call it. On CEF 156 (Windows) a
-            // top-level 401 and a proxy 407 failed inside Chromium with
+            // but CEF has never been seen to call it. On CEF 156 a top-level
+            // 401 and a proxy 407 failed inside Chromium with
             // ERR_INVALID_AUTH_CREDENTIALS, and a 401 on a fetch or an iframe
             // left that request waiting, all without reaching the host.
             // testing/auth_probe_server.py serves each of those challenges.

@@ -98,7 +98,17 @@ host and GPU named in their local receipts.
 CEF 147 and 0.12.1 moved the published line to 151. The library compiled
 unchanged across those Chromium majors.
 
-`scripts/parity-battery.sh` ran on all four machines on 2026-08-17:
+On CEF 156 (`156.0.31`), `scripts/parity-battery.sh` gave these results; cases a
+host is known not to support are listed in `scripts/parity-skips.tsv`:
+
+| machine | result | date |
+| --- | --- | --- |
+| Windows 11, RTX 4060 | 18 pass | 2026-12-16 |
+| Fedora, AMD Renoir/RADV | 17 pass, 1 skip (renderer crash) | 2026-12-16 |
+| macOS 26, Apple M4 | 18 pass | 2026-12-16 |
+| macOS 15.8, Intel iMac | 14 pass, 1 skip, 3 fail at exit; not yet rerun | 2026-11-25 |
+
+On CEF 151 it ran on all four machines on 2026-08-17:
 
 | machine | result |
 | --- | --- |
@@ -159,7 +169,7 @@ a transfer that wrote nothing, so the row passed throughout.
 
 Rows not covered by the battery (console, permissions, the system print
 dialog) were last measured on 147 and have not been re-run. Auth was re-run on
-156, on Windows only; see [^auth].
+156 on Windows, Linux and the M4; see [^auth].
 
 Every "verified" here was checked by running it on that platform's hardware,
 in one battery per machine: Windows 11 (this laptop), macOS 15.7 on an Intel
@@ -184,7 +194,7 @@ and Fedora 44 on a ThinkPad (AMD Renoir/RADV, Mesa 26.1.5).
 | DevTools window | refused by design [^devtools] | refused by design [^devtools] | refused by design [^devtools] |
 | IME composition | verified | verified | verified |
 | Downloads | verified [^dl] | untested on 151 | untested on 151 |
-| Auth challenges | **never fires** [^auth] | wired | wired |
+| Auth challenges | **never fires** [^auth] | **never fires** [^auth] | **never fires** [^auth] |
 | Permission requests | verified | verified | verified |
 | Context menus | verified | verified [^macmenu] | verified |
 | DevTools protocol (CDP) | verified | verified | verified |
@@ -263,7 +273,7 @@ answer path is implemented — `NavigationEvent::AuthChallenged` plus
 `answer_auth` / `cancel_auth`, held open only when
 `CefSurfaceConfig::handle_auth_challenges` is set, and declined immediately
 otherwise so an unwired host fails requests instead of hanging them. CEF has
-simply never been seen to call it, on 147 or on 156. On 156 (Windows) a
+simply never been seen to call it, on 147 or on 156. On 156 a
 top-level 401 and a proxy 407 both failed inside Chromium with
 `ERR_INVALID_AUTH_CREDENTIALS`, and a 401 on a fetch or an iframe left that
 request waiting, so declining does not work for those either. This looks like
