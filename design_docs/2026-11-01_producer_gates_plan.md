@@ -126,9 +126,9 @@ P3 still owns the Linux session preflight.
 
 | host, CEF 156.0.31 | battery | date |
 | --- | --- | --- |
-| Windows 11, RTX 4060 | 18 pass | 2026-12-16 |
-| macOS 26, M4 iMac | 18 pass, `<select>` popup included | 2026-12-16 |
-| Fedora, AMD Renoir / RADV (XWayland) | 17 pass, `crash` skipped (P5) | 2026-12-16 |
+| Windows 11, RTX 4060 | 24 pass | 2026-12-16 |
+| macOS 26, M4 iMac | 24 pass, `<select>` popup included | 2026-12-16 |
+| Fedora, AMD Renoir / RADV (XWayland) | 23 pass, `crash` skipped (P5) | 2026-12-16 |
 | macOS 15.8, Intel iMac | 14 pass, `popup` skipped, 3 fail | 2026-11-25, before `97bef6b` |
 
 Open: the Intel iMac. Its three failures outlived the launcher at exit, and
@@ -142,7 +142,10 @@ with discovery of the runner's active Wayland session
 (`scripts/assert-active-wayland-session.sh`), and `scripts/test-active-wayland-session.sh`
 covers rotated-ID admission and inactive, X11, other-user, no-session,
 query-failure and missing-property refusals. Eight mocked cases passed under Git
-Bash on Windows; it has not run on the ThinkPad.
+Bash on Windows. On 2026-12-16 the same cases passed on the ThinkPad, the
+preflight accepted its live Wayland session, and the battery's `import` pixel
+case passed straight after. The refusal control there (inactive or X11 session)
+has not run.
 
 Done when, on the ThinkPad in an active native Wayland session, the mocked test
 passes natively, the preflight passes against the real session, and a CEF pixel
@@ -477,7 +480,8 @@ transfer. The host owns the directory, page and presentation.
 ## Progress
 
 - 2026-12-16: P1 and P6 closed. `scripts/ci.py` passed in full on Windows, AMD
-  Linux, the M4 and the Intel iMac. P2's battery ran on three of four hosts.
+  Linux, the M4 and the Intel iMac. P2's battery ran on three of four hosts,
+  with P11's six new cases.
   P7 re-measured on CEF 156. The macOS print probe now reports `Partial`.
 - 2026-11-01: cut from the producer parity plan and the CEF accelerated OSR
   plan after a closure audit; both archived whole in `archive_docs/2026-11-01/`

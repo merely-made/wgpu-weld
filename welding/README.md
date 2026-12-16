@@ -103,9 +103,9 @@ host is known not to support are listed in `scripts/parity-skips.tsv`:
 
 | machine | result | date |
 | --- | --- | --- |
-| Windows 11, RTX 4060 | 18 pass | 2026-12-16 |
-| Fedora, AMD Renoir/RADV | 17 pass, 1 skip (renderer crash) | 2026-12-16 |
-| macOS 26, Apple M4 | 18 pass | 2026-12-16 |
+| Windows 11, RTX 4060 | 24 pass | 2026-12-16 |
+| Fedora, AMD Renoir/RADV | 23 pass, 1 skip (renderer crash) | 2026-12-16 |
+| macOS 26, Apple M4 | 24 pass | 2026-12-16 |
 | macOS 15.8, Intel iMac | 14 pass, 1 skip, 3 fail at exit; not yet rerun | 2026-11-25 |
 
 On CEF 151 it ran on all four machines on 2026-08-17:
