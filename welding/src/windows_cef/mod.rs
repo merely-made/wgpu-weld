@@ -162,6 +162,8 @@ pub struct WindowsCefProducer {
     scripts: Arc<crate::app::PendingScripts>,
     #[cfg(feature = "cef-runtime")]
     next_snapshot_id: i32,
+    #[cfg(feature = "cef-runtime")]
+    popups: Arc<crate::popup_browser::PopupBrowsers<Self>>,
     events: Arc<WebEventQueue>,
     size: PhysicalSize<u32>,
 }
@@ -216,144 +218,15 @@ impl WindowsCefProducer {
     ) -> Result<Self, WeldError> {
         #[cfg(feature = "cef-runtime")]
         {
-            let initial_size = config.surface.initial_size;
-            let frame_slot = Arc::new(Mutex::new(None));
-            let cpu_frame_slot = Arc::new(Mutex::new(None));
-            let cpu_popup_slot = Arc::new(Mutex::new(None));
-            let saw_cpu_frame = Arc::new(AtomicBool::new(false));
-            let frame_error = Arc::new(Mutex::new(None));
-            let popup_error = Arc::new(Mutex::new(None));
-            let next_generation = Arc::new(AtomicU64::new(0));
-            let events = Arc::new(WebEventQueue::default());
-            let metrics = Arc::new(Mutex::new(crate::view::ViewMetrics::new(
-                initial_size,
-                config.surface.scale_factor,
-            )));
-            let closed = Arc::new(AtomicBool::new(false));
-            let close_requested = Arc::new(AtomicBool::new(false));
-            let visible = Arc::new(AtomicBool::new(true));
-            let browser_id = Arc::new(AtomicI32::new(0));
-            let browser = Arc::new(Mutex::new(None));
-            let accelerated_enabled = frame_transfer != crate::FrameTransfer::CpuOnly
-                && host_ctx.backend == crate::native_frame::InteropBackend::Dx12;
-            if frame_transfer == crate::FrameTransfer::GpuOnly && !accelerated_enabled {
-                return Err(crate::native_frame::ImportError::BackendMismatch {
-                    frame: crate::native_frame::NativeFrameKind::Dx12SharedTexture,
-                    wgpu: host_ctx.backend,
-                }
-                .into());
-            }
-            let callback_copier = if accelerated_enabled {
-                match D3d11CallbackFrameCopier::new(host_ctx) {
-                    Ok(copier) => Some(Arc::new(copier)),
-                    Err(error) if frame_transfer == crate::FrameTransfer::PreferGpu => {
-                        log::warn!("CEF will use software paint: {error}");
-                        None
-                    },
-                    Err(error) => return Err(error.into()),
-                }
-            } else {
-                None
-            };
-            let accelerated_enabled = callback_copier.is_some();
-            let copy_failed = Arc::new(AtomicBool::new(false));
-
-            let popup_slot: Arc<Mutex<Option<Dx12SharedTexture>>> = Arc::new(Mutex::new(None));
-            let popup = Arc::new(crate::popup::PopupState::default());
-            let cursor = Arc::new(crate::cursor::LatestCursor::default());
-            let ime = Arc::new(crate::ime::LatestComposition::default());
-            let cookies = Arc::new(crate::cookies::CookieJar::new(events.clone()));
-            let scripts = Arc::new(crate::app::PendingScripts::new(events.clone()));
-            let downloads = Arc::new(crate::downloads::Downloads::default());
-            let auth = Arc::new(crate::auth::AuthChallenges::default());
-            auth.set_enabled(config.surface.handle_auth_challenges);
-
-            let inner = WeldRenderHandlerInner {
-                frame_slot: frame_slot.clone(),
-                cpu_frame_slot: cpu_frame_slot.clone(),
-                cpu_popup_slot: cpu_popup_slot.clone(),
-                frame_transfer,
-                saw_cpu_frame: saw_cpu_frame.clone(),
-                frame_error: frame_error.clone(),
-                popup_error: popup_error.clone(),
-                popup_slot: popup_slot.clone(),
-                popup: popup.clone(),
-                cursor: cursor.clone(),
-                ime: ime.clone(),
-                next_generation,
-                callback_copier: callback_copier.clone(),
-                copy_failed,
-                events: events.clone(),
-                metrics: metrics.clone(),
-            };
-            let life_span_state = WeldLifeSpanState {
-                closed: closed.clone(),
-                close_requested: close_requested.clone(),
-                visible: visible.clone(),
-                browser_id: browser_id.clone(),
-                browser: browser.clone(),
-                scripts: scripts.clone(),
-                cookies: cookies.clone(),
-            };
-
-            let render_handler = cef_backed::WeldRenderHandler::build(inner.clone());
-            let life_span_handler =
-                cef_backed::WeldLifeSpanHandler::build(life_span_state, events.clone());
-            let load_handler = cef_backed::WeldLoadHandler::build(inner.clone());
-            let display_handler = cef_backed::WeldDisplayHandler::build(inner);
-            let request_handler = cef_backed::WeldRequestHandler::build(
-                events.clone(),
-                auth.clone(),
-                scripts.clone(),
-            );
-            downloads.set_dir(config.surface.download_dir.clone());
-            let download_handler =
-                cef_backed::WeldDownloadHandler::build(events.clone(), downloads.clone());
-            let devtools = Arc::new(crate::devtools::DevToolsChannel::default());
-            devtools.set_enabled(config.surface.devtools_protocol);
-            let snapshots = Arc::new(crate::snapshot::SnapshotChannel::default());
-            let permissions = Arc::new(crate::permissions::Permissions::default());
-            permissions.set_enabled(config.surface.handle_permission_requests);
-            let permission_handler =
-                cef_backed::WeldPermissionHandler::build(events.clone(), permissions.clone());
-            let context_menu_handler =
-                cef_backed::WeldContextMenuHandler::build(events.clone(), metrics.clone());
-            let find_handler = cef_backed::WeldFindHandler::build(events.clone());
-            let mut client = cef_backed::WeldClient::build(
-                render_handler,
-                life_span_handler,
-                load_handler,
-                display_handler,
-                request_handler,
-                download_handler,
-                permission_handler,
-                context_menu_handler,
-                find_handler,
-                scripts.clone(),
-                events.clone(),
-            );
-
-            let window_info = cef::WindowInfo {
-                windowless_rendering_enabled: 1,
-                shared_texture_enabled: i32::from(accelerated_enabled),
-                // CEF self-drives paints at `windowless_frame_rate`. Setting
-                // this to 1 requires the host to call SendExternalBeginFrame.
-                external_begin_frame_enabled: 0,
-                ..Default::default()
-            };
-            let browser_settings = cef::BrowserSettings {
-                windowless_frame_rate: 60,
-                background_color: config.surface.cef_background_color(),
-                ..Default::default()
-            };
             let url: cef::CefString = config.surface.initial_url.as_str().into();
             let mut request_context = crate::profile::create(_runtime, &config.surface)?;
-
+            let (mut wired, producer) =
+                Self::wire(config.surface, host_ctx.clone(), frame_transfer)?;
             let create_started = cef::browser_host_create_browser(
-                Some(&window_info),
-                Some(&mut client),
+                Some(&wired.window_info),
+                Some(&mut wired.client),
                 Some(&url),
-                Some(&browser_settings),
+                Some(&wired.settings),
                 None,
                 Some(&mut request_context),
             );
@@ -363,38 +236,7 @@ impl WindowsCefProducer {
                 ));
             }
 
-            return Ok(WindowsCefProducer {
-                browser_id,
-                browser,
-                metrics,
-                closed,
-                close_requested,
-                visible,
-                frame_slot,
-                cpu_frame_slot,
-                cpu_popup_slot,
-                frame_transfer,
-                accelerated_enabled,
-                saw_cpu_frame,
-                frame_error,
-                popup_error,
-                callback_copier,
-                popup_slot,
-                popup,
-                cursor,
-                ime,
-                cookies,
-                scripts,
-                downloads,
-                auth,
-                permissions,
-                devtools: devtools.clone(),
-                snapshots,
-                _devtools_registration: None,
-                next_snapshot_id: 1,
-                events,
-                size: initial_size,
-            });
+            return Ok(producer);
         }
 
         #[cfg(not(feature = "cef-runtime"))]
@@ -409,7 +251,7 @@ impl WindowsCefProducer {
     pub fn is_closed(&self) -> bool {
         #[cfg(feature = "cef-runtime")]
         {
-            self.closed.load(Ordering::Acquire)
+            self.closed.load(Ordering::Acquire) && self.popups.unclaimed_closed()
         }
         #[cfg(not(feature = "cef-runtime"))]
         {
@@ -432,6 +274,216 @@ impl WindowsCefProducer {
     #[cfg(feature = "cef-runtime")]
     fn browser(&self) -> Option<cef::Browser> {
         self.browser.lock().unwrap().clone()
+    }
+
+    /// Build a surface's handlers and its producer. CEF's own thread delivers
+    /// the browser later, into the slot the two share.
+    #[cfg(feature = "cef-runtime")]
+    fn wire(
+        config: CefSurfaceConfig,
+        host_ctx: HostWgpuContext,
+        frame_transfer: crate::FrameTransfer,
+    ) -> Result<(crate::popup_browser::Wired, Self), WeldError> {
+        let initial_size = config.initial_size;
+        let frame_slot = Arc::new(Mutex::new(None));
+        let cpu_frame_slot = Arc::new(Mutex::new(None));
+        let cpu_popup_slot = Arc::new(Mutex::new(None));
+        let saw_cpu_frame = Arc::new(AtomicBool::new(false));
+        let frame_error = Arc::new(Mutex::new(None));
+        let popup_error = Arc::new(Mutex::new(None));
+        let next_generation = Arc::new(AtomicU64::new(0));
+        let events = Arc::new(WebEventQueue::default());
+        let metrics = Arc::new(Mutex::new(crate::view::ViewMetrics::new(
+            initial_size,
+            config.scale_factor,
+        )));
+        let closed = Arc::new(AtomicBool::new(false));
+        let close_requested = Arc::new(AtomicBool::new(false));
+        let visible = Arc::new(AtomicBool::new(true));
+        let browser_id = Arc::new(AtomicI32::new(0));
+        let browser = Arc::new(Mutex::new(None));
+        let accelerated_enabled = frame_transfer != crate::FrameTransfer::CpuOnly
+            && host_ctx.backend == crate::native_frame::InteropBackend::Dx12;
+        if frame_transfer == crate::FrameTransfer::GpuOnly && !accelerated_enabled {
+            return Err(crate::native_frame::ImportError::BackendMismatch {
+                frame: crate::native_frame::NativeFrameKind::Dx12SharedTexture,
+                wgpu: host_ctx.backend,
+            }
+            .into());
+        }
+        let callback_copier = if accelerated_enabled {
+            match D3d11CallbackFrameCopier::new(&host_ctx) {
+                Ok(copier) => Some(Arc::new(copier)),
+                Err(error) if frame_transfer == crate::FrameTransfer::PreferGpu => {
+                    log::warn!("CEF will use software paint: {error}");
+                    None
+                },
+                Err(error) => return Err(error.into()),
+            }
+        } else {
+            None
+        };
+        let accelerated_enabled = callback_copier.is_some();
+        let copy_failed = Arc::new(AtomicBool::new(false));
+
+        let popup_slot: Arc<Mutex<Option<Dx12SharedTexture>>> = Arc::new(Mutex::new(None));
+        let popup = Arc::new(crate::popup::PopupState::default());
+        let cursor = Arc::new(crate::cursor::LatestCursor::default());
+        let ime = Arc::new(crate::ime::LatestComposition::default());
+        let cookies = Arc::new(crate::cookies::CookieJar::new(events.clone()));
+        let scripts = Arc::new(crate::app::PendingScripts::new(events.clone()));
+        let downloads = Arc::new(crate::downloads::Downloads::default());
+        let auth = Arc::new(crate::auth::AuthChallenges::default());
+        auth.set_enabled(config.handle_auth_challenges);
+
+        let created = Arc::new(crate::popup_browser::CreatedHook::default());
+        let popups = crate::popup_browser::PopupBrowsers::new(
+            config.clone(),
+            metrics.clone(),
+            events.clone(),
+            Box::new(move |config| {
+                let (wired, producer) = Self::wire(config, host_ctx.clone(), frame_transfer)?;
+                // `on_after_created` has already stored the browser.
+                let finish: crate::popup_browser::Finish<Self> = Box::new(move |_| producer);
+                Ok((wired, finish))
+            }),
+        );
+
+        let inner = WeldRenderHandlerInner {
+            frame_slot: frame_slot.clone(),
+            cpu_frame_slot: cpu_frame_slot.clone(),
+            cpu_popup_slot: cpu_popup_slot.clone(),
+            frame_transfer,
+            saw_cpu_frame: saw_cpu_frame.clone(),
+            frame_error: frame_error.clone(),
+            popup_error: popup_error.clone(),
+            popup_slot: popup_slot.clone(),
+            popup: popup.clone(),
+            cursor: cursor.clone(),
+            ime: ime.clone(),
+            next_generation,
+            callback_copier: callback_copier.clone(),
+            copy_failed,
+            events: events.clone(),
+            metrics: metrics.clone(),
+        };
+        let life_span_state = WeldLifeSpanState {
+            closed: closed.clone(),
+            close_requested: close_requested.clone(),
+            visible: visible.clone(),
+            browser_id: browser_id.clone(),
+            browser: browser.clone(),
+            scripts: scripts.clone(),
+            cookies: cookies.clone(),
+        };
+
+        let render_handler = cef_backed::WeldRenderHandler::build(inner.clone());
+        let life_span_handler =
+            cef_backed::WeldLifeSpanHandler::build(life_span_state, popups.clone(), created.clone());
+        let load_handler = cef_backed::WeldLoadHandler::build(inner.clone());
+        let display_handler = cef_backed::WeldDisplayHandler::build(inner);
+        let request_handler = cef_backed::WeldRequestHandler::build(
+            events.clone(),
+            auth.clone(),
+            scripts.clone(),
+        );
+        downloads.set_dir(config.download_dir.clone());
+        let download_handler =
+            cef_backed::WeldDownloadHandler::build(events.clone(), downloads.clone());
+        let devtools = Arc::new(crate::devtools::DevToolsChannel::default());
+        devtools.set_enabled(config.devtools_protocol);
+        let snapshots = Arc::new(crate::snapshot::SnapshotChannel::default());
+        let permissions = Arc::new(crate::permissions::Permissions::default());
+        permissions.set_enabled(config.handle_permission_requests);
+        let permission_handler =
+            cef_backed::WeldPermissionHandler::build(events.clone(), permissions.clone());
+        let context_menu_handler =
+            cef_backed::WeldContextMenuHandler::build(events.clone(), metrics.clone());
+        let find_handler = cef_backed::WeldFindHandler::build(events.clone());
+        let client = cef_backed::WeldClient::build(
+            render_handler,
+            life_span_handler,
+            load_handler,
+            display_handler,
+            request_handler,
+            download_handler,
+            permission_handler,
+            context_menu_handler,
+            find_handler,
+            scripts.clone(),
+            events.clone(),
+        );
+
+        let window_info = cef::WindowInfo {
+            windowless_rendering_enabled: 1,
+            shared_texture_enabled: i32::from(accelerated_enabled),
+            // CEF self-drives paints at `windowless_frame_rate`. Setting
+            // this to 1 requires the host to call SendExternalBeginFrame.
+            external_begin_frame_enabled: 0,
+            ..Default::default()
+        };
+        let browser_settings = cef::BrowserSettings {
+            windowless_frame_rate: 60,
+            background_color: config.cef_background_color(),
+            ..Default::default()
+        };
+        let wired = crate::popup_browser::Wired {
+            client,
+            window_info,
+            settings: browser_settings,
+            created,
+        };
+        let producer = WindowsCefProducer {
+            browser_id,
+            browser,
+            metrics,
+            closed,
+            close_requested,
+            visible,
+            frame_slot,
+            cpu_frame_slot,
+            cpu_popup_slot,
+            frame_transfer,
+            accelerated_enabled,
+            saw_cpu_frame,
+            frame_error,
+            popup_error,
+            callback_copier,
+            popup_slot,
+            popup,
+            cursor,
+            ime,
+            cookies,
+            scripts,
+            downloads,
+            auth,
+            permissions,
+            devtools: devtools.clone(),
+            snapshots,
+            _devtools_registration: None,
+            next_snapshot_id: 1,
+            popups,
+            events,
+            size: initial_size,
+        };
+        Ok((wired, producer))
+    }
+
+    /// Take a popup surface announced by
+    /// [`NavigationEvent::PopupBrowserOpened`](crate::NavigationEvent::PopupBrowserOpened).
+    ///
+    /// It is an ordinary producer from here on: the host drives it, and closes
+    /// it before dropping it. Popups nobody took close with their opener.
+    pub fn take_popup_browser(&mut self, id: crate::PopupBrowserId) -> Option<Self> {
+        #[cfg(feature = "cef-runtime")]
+        {
+            return self.popups.take(id);
+        }
+        #[cfg(not(feature = "cef-runtime"))]
+        {
+            let _ = id;
+            None
+        }
     }
 }
 
@@ -1478,6 +1530,7 @@ impl CefSurfaceProducer for WindowsCefProducer {
     fn close(&mut self) -> Result<(), WeldError> {
         #[cfg(feature = "cef-runtime")]
         {
+            self.popups.close_unclaimed();
             if self.is_closed() || self.close_requested.swap(true, Ordering::AcqRel) {
                 return Ok(());
             }

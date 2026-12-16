@@ -413,41 +413,41 @@ impl WeldRenderHandler {
 cef::wrap_life_span_handler! {
     pub(super) struct WeldLifeSpanHandler {
         state: WeldLifeSpanState,
-        events: Arc<WebEventQueue>,
+        popups: Arc<crate::popup_browser::PopupBrowsers<super::WindowsCefProducer>>,
+        created: Arc<crate::popup_browser::CreatedHook>,
     }
 
     impl LifeSpanHandler {
-        // Popup browsers (window.open, target=_blank) are denied and reported
-        // instead. welding renders one surface per producer; letting CEF create
-        // a second browser here would produce a browser the host never sees.
-        // The host decides what to do with the URL.
         #[allow(clippy::too_many_arguments)]
         fn on_before_popup(
             &self,
-            _browser: Option<&mut cef::Browser>,
-            _frame: Option<&mut cef::Frame>,
+            browser: Option<&mut cef::Browser>,
+            frame: Option<&mut cef::Frame>,
             _popup_id: ::std::os::raw::c_int,
             target_url: Option<&cef::CefString>,
-            _target_frame_name: Option<&cef::CefString>,
-            _target_disposition: cef::WindowOpenDisposition,
+            target_frame_name: Option<&cef::CefString>,
+            target_disposition: cef::WindowOpenDisposition,
             user_gesture: ::std::os::raw::c_int,
-            _popup_features: Option<&cef::PopupFeatures>,
-            _window_info: Option<&mut cef::WindowInfo>,
-            _client: Option<&mut Option<cef::Client>>,
-            _settings: Option<&mut cef::BrowserSettings>,
+            popup_features: Option<&cef::PopupFeatures>,
+            window_info: Option<&mut cef::WindowInfo>,
+            client: Option<&mut Option<cef::Client>>,
+            settings: Option<&mut cef::BrowserSettings>,
             _extra_info: Option<&mut Option<cef::DictionaryValue>>,
             _no_javascript_access: Option<&mut ::std::os::raw::c_int>,
         ) -> ::std::os::raw::c_int {
             crate::callback_boundary_or(1, || {
-                let url = target_url.map(|u| u.to_string()).unwrap_or_default();
-                self.events.push(CefSurfaceEvent::Navigation(
-                    crate::surface::NavigationEvent::NewWindowRequested {
-                        url,
-                        user_gesture: user_gesture != 0,
-                    },
-                ));
-                1 // cancel popup creation
-
+                self.popups.before_popup(crate::popup_browser::PopupArgs {
+                    browser,
+                    frame,
+                    url: target_url,
+                    name: target_frame_name,
+                    disposition: target_disposition,
+                    user_gesture: user_gesture != 0,
+                    features: popup_features,
+                    window_info,
+                    client,
+                    settings,
+                })
             })
         }
 
@@ -469,7 +469,7 @@ cef::wrap_life_span_handler! {
                 {
                     host.close_browser(1);
                 }
-
+                self.created.run(browser);
             })
         }
 
@@ -478,6 +478,7 @@ cef::wrap_life_span_handler! {
                 log::debug!("CEF on_before_close");
                 self.state.scripts.fail_all("browser closed");
                 self.state.cookies.fail_active("browser closed");
+                self.popups.close_unclaimed();
                 *crate::callback_lock(&self.state.browser) = None;
                 self.state.browser_id.store(0, Ordering::Release);
                 self.state.closed.store(true, Ordering::Release);
@@ -488,8 +489,12 @@ cef::wrap_life_span_handler! {
 }
 
 impl WeldLifeSpanHandler {
-    pub fn build(state: WeldLifeSpanState, events: Arc<WebEventQueue>) -> cef::LifeSpanHandler {
-        Self::new(state, events)
+    pub fn build(
+        state: WeldLifeSpanState,
+        popups: Arc<crate::popup_browser::PopupBrowsers<super::WindowsCefProducer>>,
+        created: Arc<crate::popup_browser::CreatedHook>,
+    ) -> cef::LifeSpanHandler {
+        Self::new(state, popups, created)
     }
 }
 

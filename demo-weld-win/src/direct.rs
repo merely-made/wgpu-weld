@@ -6,6 +6,8 @@
 
 #[path = "blit.rs"]
 mod blit;
+#[path = "../../demo-shared/host_surfaces.rs"]
+mod host_surfaces;
 #[path = "keys.rs"]
 mod keys;
 #[path = "main.rs"]
