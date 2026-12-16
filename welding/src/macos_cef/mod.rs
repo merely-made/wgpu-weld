@@ -38,7 +38,6 @@ use cef::rc::Rc;
 use cef::{
     ImplAuthCallback, ImplBrowser, ImplBrowserHost, ImplFrame, ImplListValue,
     ImplMediaAccessCallback, ImplPermissionPromptCallback, ImplProcessMessage,
-    ImplRequestContextHandler, RequestContextHandler, WrapRequestContextHandler,
 };
 
 // ── Public config ─────────────────────────────────────────────────────────────
@@ -67,20 +66,6 @@ struct WeldRenderHandlerInner {
     ime: Arc<crate::ime::LatestComposition>,
     events: Arc<WebEventQueue>,
     metrics: Arc<Mutex<crate::view::ViewMetrics>>,
-}
-
-// CEF invokes this on its UI thread only after a RequestContext can create
-// browsers. A persistent child profile takes that asynchronous route on macOS,
-// unlike an in-memory context.
-#[cfg(feature = "cef-runtime")]
-cef::wrap_request_context_handler! {
-    struct RequestContextReadyHandler { ready: Arc<AtomicBool> }
-
-    impl RequestContextHandler {
-        fn on_request_context_initialized(&self, _request_context: Option<&mut cef::RequestContext>) {
-            self.ready.store(true, Ordering::Release);
-        }
-    }
 }
 
 // ── cef-runtime: render handler + client ─────────────────────────────────────
@@ -257,7 +242,7 @@ impl MacosCefProducer {
         #[cfg(feature = "cef-runtime")]
         {
             let ready = Arc::new(AtomicBool::new(false));
-            let mut handler = RequestContextReadyHandler::new(ready.clone());
+            let mut handler = crate::profile::ReadyHandler::new(ready.clone());
             let context =
                 crate::profile::create_with_handler(runtime, &config.surface, Some(&mut handler))?;
             return Ok(PreparedMacosCefProfile {
