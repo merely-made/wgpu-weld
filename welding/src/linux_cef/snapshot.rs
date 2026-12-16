@@ -51,7 +51,7 @@ struct Device {
     _node: File,
 }
 
-// The producer serializes access with a mutex. The copier restores the
+// SAFETY: the producer serializes access with a mutex. The copier restores the
 // calling thread's EGL state before it is unlocked; its context is never
 // left current on the callback thread.
 unsafe impl Send for Device {}

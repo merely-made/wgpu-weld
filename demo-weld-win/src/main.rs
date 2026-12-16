@@ -502,12 +502,10 @@ impl ApplicationHandler for DemoApp {
                                     new_frame.size.height,
                                     new_frame.format
                                 );
-                                if let Some(previous) = s.frame.take() {
-                                    if let Err(err) = previous.release_after_submit() {
-                                        eprintln!(
-                                            "weld demo: reusable frame release failed: {err}"
-                                        );
-                                    }
+                                if let Some(previous) = s.frame.take()
+                                    && let Err(err) = previous.release_after_submit()
+                                {
+                                    eprintln!("weld demo: reusable frame release failed: {err}");
                                 }
                                 s.frame = Some(new_frame);
                             }

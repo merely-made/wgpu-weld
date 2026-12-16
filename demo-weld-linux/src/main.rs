@@ -803,13 +803,13 @@ impl ApplicationHandler for DemoApp {
                 // Unattended verdict, the same instrument demo-weld-mac uses:
                 // a window nobody is watching proves nothing, so read the
                 // imported pixels back and say what they were.
-                if let Some(limit) = exit_after_frames() {
-                    if s.frames_imported >= limit {
-                        self.fixture_result = Some(report(s));
-                        let _ = s.producer.close();
-                        el.exit();
-                        return;
-                    }
+                if let Some(limit) = exit_after_frames()
+                    && s.frames_imported >= limit
+                {
+                    self.fixture_result = Some(report(s));
+                    let _ = s.producer.close();
+                    el.exit();
+                    return;
                 }
 
                 let output = match s.surface.get_current_texture() {

@@ -96,7 +96,7 @@ pub(crate) fn decode(mask: u32) -> Vec<PermissionKind> {
     // Whatever is left is real but unnamed here; report it rather than drop it.
     let mut rest = mask & !seen;
     while rest != 0 {
-        let bit = rest & rest.wrapping_neg();
+        let bit = rest.isolate_lowest_one();
         out.push(PermissionKind::Other(bit));
         rest &= !bit;
     }
@@ -128,7 +128,7 @@ pub(crate) fn decode_media(mask: u32) -> Vec<PermissionKind> {
     }
     let mut rest = mask & !seen;
     while rest != 0 {
-        let bit = rest & rest.wrapping_neg();
+        let bit = rest.isolate_lowest_one();
         out.push(PermissionKind::Other(bit));
         rest &= !bit;
     }

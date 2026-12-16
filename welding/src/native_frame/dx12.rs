@@ -308,12 +308,7 @@ impl D3d11CallbackFrameCopier {
         let target_handle =
             // SAFETY: CreateSharedHandle returned a fresh handle that only this binding owns.
             unsafe { std::os::windows::io::OwnedHandle::from_raw_handle(target_handle.0) };
-        Ok(Dx12SharedTexture::from_owned_handle(
-            target_handle,
-            size,
-            format,
-            generation,
-        )?)
+        Dx12SharedTexture::from_owned_handle(target_handle, size, format, generation)
     }
 
     fn flush_and_wait_for_gpu(&self) -> Result<(), ImportError> {
@@ -486,7 +481,7 @@ impl WgpuTextureImporter {
                 aspect: wgpu::TextureAspect::All,
             },
             wgpu::TexelCopyBufferInfo {
-                buffer: &cache_flush_buffer,
+                buffer: cache_flush_buffer,
                 layout: wgpu::TexelCopyBufferLayout {
                     offset: 0,
                     bytes_per_row: Some(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT),

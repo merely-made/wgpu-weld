@@ -72,36 +72,6 @@ impl Readback {
     }
 }
 
-#[cfg(test)]
-mod tear_tests {
-    use super::Readback;
-
-    #[test]
-    fn uniform_fill_passes_and_a_split_frame_is_rejected() {
-        let fill = Readback {
-            non_zero_bytes: 4,
-            total_bytes: 8,
-            first_pixels: vec![[0, 0, 0, 255]],
-            pixels: vec![[0, 0, 0, 255], [1, 1, 1, 255]],
-            origin: (0, 0),
-        };
-        assert!(fill.uniform_within(2));
-        assert!(fill.uniform_expected_fill(2));
-        let split = Readback {
-            pixels: vec![[0, 0, 0, 255], [255, 255, 255, 255]],
-            ..fill.clone()
-        };
-        assert!(!split.uniform_within(2));
-        assert!(!split.uniform_expected_fill(2));
-        let unrelated_uniform = Readback {
-            pixels: vec![[20, 30, 40, 255], [20, 30, 40, 255]],
-            ..fill
-        };
-        assert!(unrelated_uniform.uniform_within(2));
-        assert!(!unrelated_uniform.uniform_expected_fill(2));
-    }
-}
-
 pub fn sample(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
@@ -210,7 +180,9 @@ fn sample_impl(
         let start = row * bytes_per_row as usize;
         pixels.extend(
             data[start..start + unpadded as usize]
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .map(|p| [p[0], p[1], p[2], p[3]]),
         );
     }
@@ -226,4 +198,34 @@ fn sample_impl(
         pixels,
         origin,
     })
+}
+
+#[cfg(test)]
+mod tear_tests {
+    use super::Readback;
+
+    #[test]
+    fn uniform_fill_passes_and_a_split_frame_is_rejected() {
+        let fill = Readback {
+            non_zero_bytes: 4,
+            total_bytes: 8,
+            first_pixels: vec![[0, 0, 0, 255]],
+            pixels: vec![[0, 0, 0, 255], [1, 1, 1, 255]],
+            origin: (0, 0),
+        };
+        assert!(fill.uniform_within(2));
+        assert!(fill.uniform_expected_fill(2));
+        let split = Readback {
+            pixels: vec![[0, 0, 0, 255], [255, 255, 255, 255]],
+            ..fill.clone()
+        };
+        assert!(!split.uniform_within(2));
+        assert!(!split.uniform_expected_fill(2));
+        let unrelated_uniform = Readback {
+            pixels: vec![[20, 30, 40, 255], [20, 30, 40, 255]],
+            ..fill
+        };
+        assert!(unrelated_uniform.uniform_within(2));
+        assert!(!unrelated_uniform.uniform_expected_fill(2));
+    }
 }

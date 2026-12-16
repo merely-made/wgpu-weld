@@ -560,7 +560,7 @@ cef::wrap_render_handler! {
                     &self.handler.events,
                     crate::surface::NavigationEvent::DragStarted {
                         payload: crate::drag::payload_from_cef(drag_data),
-                        allowed_operations: crate::DragOperations(allowed_ops.as_ref().0 as u32),
+                        allowed_operations: crate::DragOperations(allowed_ops.as_ref().0),
                         x: (x as f32 * scale).round() as i32,
                         y: (y as f32 * scale).round() as i32,
                     }
@@ -1162,7 +1162,7 @@ cef::wrap_context_menu_handler! {
                     // CEF reports DIP; every coordinate this API hands out or takes
                     // is physical, so convert on the way out.
                     let scale = crate::callback_lock(&self.metrics).scale();
-                    let flags = params.type_flags().as_ref().0 as u32;
+                    let flags = params.type_flags().as_ref().0;
                     push_navigation(
                         &self.events,
                         crate::surface::NavigationEvent::ContextMenuRequested {

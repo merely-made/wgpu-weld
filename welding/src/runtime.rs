@@ -99,6 +99,7 @@ impl CefRuntimeConfig {
 /// Chromium process sandbox policy for a CEF runtime.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
+#[derive(Default)]
 pub enum CefSandboxMode {
     /// Run CEF without Chromium's process sandbox.
     ///
@@ -115,13 +116,8 @@ pub enum CefSandboxMode {
     /// Windows requires CEF's `bootstrap.exe` plus a client DLL entry point;
     /// the ordinary re-executed-binary entry point rejects this mode until a
     /// bootstrap context is supplied explicitly.
+    #[default]
     Sandboxed,
-}
-
-impl Default for CefSandboxMode {
-    fn default() -> Self {
-        Self::Sandboxed
-    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

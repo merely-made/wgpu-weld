@@ -305,12 +305,12 @@ impl CefSurfaceCapabilities {
             // `cancel_download` says so plainly when the directory is unset.
             downloads: BrowserFeatureStatus::Supported,
             // The handler is registered and the answer path is implemented,
-            // but CEF has never been seen to call it. A probe inside
-            // GetAuthCredentials counted zero invocations against a top-level
-            // 401 that Chromium itself failed with ERR_INVALID_AUTH_CREDENTIALS,
-            // with and without CEF_RUNTIME_STYLE_ALLOY, while other methods on
-            // that same handler fire normally. Proxy authentication is
-            // untested.
+            // but CEF has never been seen to call it. On CEF 156 (Windows) a
+            // top-level 401 and a proxy 407 failed inside Chromium with
+            // ERR_INVALID_AUTH_CREDENTIALS, and a 401 on a fetch or an iframe
+            // left that request waiting, all without reaching the host.
+            // testing/auth_probe_server.py serves each of those challenges.
+            //
             // Both CEF permission callbacks are registered and answerable;
             // a page's own geolocation success callback has been seen to fire
             // after grant_permission on Windows.
@@ -320,7 +320,8 @@ impl CefSurfaceCapabilities {
             // real protocol result and Page.enable subscribes.
             devtools_protocol: BrowserFeatureStatus::Supported,
             auth_challenges: BrowserFeatureStatus::Partial(
-                "GetAuthCredentials is wired and answerable, but CEF 147 was not                  observed to call it for server auth; proxy auth untested",
+                "GetAuthCredentials is wired and answerable, but CEF 156 was not observed to \
+                 call it for server or proxy auth",
             ),
             // Two unrelated things share this name. Widget surfaces (select
             // dropdowns, autocomplete) are rendered: see `acquire_popup`.
@@ -338,11 +339,16 @@ impl CefSurfaceCapabilities {
             context_menus: BrowserFeatureStatus::Supported,
             console_messages: BrowserFeatureStatus::Supported,
             // Windows and macOS have a Chromium-owned native print dialog.
+            // Only Windows has been seen to deliver a job to a printer.
             // Linux CEF instead requires the embedder to implement a complete
             // CefPrintHandler, including a system printer UI and spooler.
             // welding does not silently substitute `lp` or choose a printer.
-            #[cfg(not(target_os = "linux"))]
+            #[cfg(not(any(target_os = "linux", target_os = "macos")))]
             printer: BrowserFeatureStatus::Supported,
+            #[cfg(target_os = "macos")]
+            printer: BrowserFeatureStatus::Partial(
+                "the native print dialog is wired; no macOS print job has been verified",
+            ),
             #[cfg(target_os = "linux")]
             printer: BrowserFeatureStatus::Unsupported(
                 "Linux CEF requires an embedder-owned print handler and printer UI",
@@ -452,8 +458,10 @@ mod capability_tests {
         // Not wired. These carry a reason string rather than a bare status so
         // a host can report *why* to its own user.
         assert_eq!(caps.context_menus, BrowserFeatureStatus::Supported);
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         assert_eq!(caps.printer, BrowserFeatureStatus::Supported);
+        #[cfg(target_os = "macos")]
+        assert!(matches!(caps.printer, BrowserFeatureStatus::Partial(_)));
         #[cfg(target_os = "linux")]
         assert!(matches!(caps.printer, BrowserFeatureStatus::Unsupported(_)));
         assert_eq!(caps.drag_drop, BrowserFeatureStatus::Supported);
@@ -1449,7 +1457,7 @@ pub(crate) fn context_menu_targets(flags: u32) -> Vec<ContextMenuTarget> {
     }
     let mut rest = flags & !seen;
     while rest != 0 {
-        let bit = rest & rest.wrapping_neg();
+        let bit = rest.isolate_lowest_one();
         out.push(ContextMenuTarget::Other(bit));
         rest &= !bit;
     }

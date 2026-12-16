@@ -174,12 +174,13 @@ impl ScriptedInput {
         let started = *self.ready_at.get_or_insert_with(Instant::now);
         // The crash keeps its own schedule, measured from ready rather than
         // queued behind the gestures, so it can be asked for on its own.
-        if let Some(after) = self.crash_after {
-            if started.elapsed() >= after && !self.crashed {
-                self.crashed = true;
-                eprintln!("weld demo: navigating to chrome://crash on purpose");
-                let _ = producer.navigate_to_url("chrome://crash");
-            }
+        if let Some(after) = self.crash_after
+            && started.elapsed() >= after
+            && !self.crashed
+        {
+            self.crashed = true;
+            eprintln!("weld demo: navigating to chrome://crash on purpose");
+            let _ = producer.navigate_to_url("chrome://crash");
         }
         if started.elapsed() < SETTLE + GAP * self.stage {
             return;
@@ -350,11 +351,11 @@ impl ScriptedInput {
         let mode = std::env::var("WELD_IME_MODE").unwrap_or_else(|_| "both".into());
         eprintln!("weld demo: IME composing {text:?} (mode {mode})");
         let end = text.chars().count() as u32;
-        if mode != "commit" {
-            if let Err(e) = producer.ime_set_composition(text, (end, end)) {
-                eprintln!("weld demo: ime_set_composition failed: {e}");
-                return;
-            }
+        if mode != "commit"
+            && let Err(e) = producer.ime_set_composition(text, (end, end))
+        {
+            eprintln!("weld demo: ime_set_composition failed: {e}");
+            return;
         }
         match mode.as_str() {
             "compose" => {},
