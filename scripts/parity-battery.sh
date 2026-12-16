@@ -199,7 +199,7 @@ run_case() {
     refusal_line=$(grep -n 'open_devtools() failed:.*DevTools windows are disabled for windowless CEF' "$log" 2>/dev/null | tail -1 | cut -d: -f1)
     post_refusal_frame=""
     if [ -n "$refusal_line" ]; then
-      post_refusal_frame=$(tail -n "+$((refusal_line + 1))" "$log" | grep -m1 'imported frame #' 2>/dev/null)
+      post_refusal_frame=$(tail -n "+$((refusal_line + 1))" "$log" | grep -m1 -E 'imported (reusable )?frame #' 2>/dev/null)
     fi
     if [ "$code" -eq 0 ] && \
        [ -n "$post_refusal_frame" ] && \
