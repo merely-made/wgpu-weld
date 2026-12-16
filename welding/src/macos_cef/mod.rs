@@ -636,7 +636,9 @@ impl CefSurfaceProducer for MacosCefProducer {
         &mut self,
         ctx: &HostWgpuContext,
     ) -> Result<Option<ImportedTexture>, WeldError> {
-        Ok(self.acquire_frame_with_mode(ctx)?.map(|(texture, _)| texture))
+        Ok(self
+            .acquire_frame_with_mode(ctx)?
+            .map(|(texture, _)| texture))
     }
 
     fn acquire_frame_with_mode(

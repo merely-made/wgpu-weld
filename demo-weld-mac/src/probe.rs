@@ -59,19 +59,16 @@ impl Readback {
     }
 
     pub fn uniform_expected_fill(&self, tolerance: u8) -> bool {
-        [
-            [0, 0, 0, 255],
-            [255, 255, 255, 255],
-        ]
-        .into_iter()
-        .any(|expected| {
-            self.pixels.iter().all(|pixel| {
-                pixel
-                    .iter()
-                    .zip(expected)
-                    .all(|(actual, wanted)| actual.abs_diff(wanted) <= tolerance)
+        [[0, 0, 0, 255], [255, 255, 255, 255]]
+            .into_iter()
+            .any(|expected| {
+                self.pixels.iter().all(|pixel| {
+                    pixel
+                        .iter()
+                        .zip(expected)
+                        .all(|(actual, wanted)| actual.abs_diff(wanted) <= tolerance)
+                })
             })
-        })
     }
 }
 

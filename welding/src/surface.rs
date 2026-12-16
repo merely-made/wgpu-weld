@@ -173,7 +173,7 @@ pub enum CefSurfaceMode {
     AcceleratedPaint,
     /// Owned CPU pixels from software paint or a producer-side copy.
     /// Available regardless of GPU support; requires a texture upload per frame.
-    #[cfg(any(feature = "cpu-paint-fallback",feature = "cef-runtime"))]
+    #[cfg(any(feature = "cpu-paint-fallback", feature = "cef-runtime"))]
     CpuPaint,
     /// No viable surface path (missing CEF GPU support or unsupported OS).
     Unsupported,
@@ -230,12 +230,13 @@ impl CefSurfaceCapabilities {
             target_os = "macos"
         ));
         let accelerated_paint_available = runtime_feature_enabled && supported_platform;
-        let cpu_paint_available =
-            runtime_feature_enabled && supported_platform && cfg!(any(feature = "cpu-paint-fallback", feature = "cef-runtime"));
+        let cpu_paint_available = runtime_feature_enabled
+            && supported_platform
+            && cfg!(any(feature = "cpu-paint-fallback", feature = "cef-runtime"));
         let preferred_mode = if accelerated_paint_available {
             CefSurfaceMode::AcceleratedPaint
         } else {
-            #[cfg(any(feature = "cpu-paint-fallback",feature = "cef-runtime"))]
+            #[cfg(any(feature = "cpu-paint-fallback", feature = "cef-runtime"))]
             {
                 if cpu_paint_available {
                     CefSurfaceMode::CpuPaint
@@ -243,7 +244,7 @@ impl CefSurfaceCapabilities {
                     CefSurfaceMode::Unsupported
                 }
             }
-            #[cfg(not(any(feature = "cpu-paint-fallback",feature = "cef-runtime")))]
+            #[cfg(not(any(feature = "cpu-paint-fallback", feature = "cef-runtime")))]
             {
                 CefSurfaceMode::Unsupported
             }

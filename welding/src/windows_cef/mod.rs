@@ -35,9 +35,7 @@ use dpi::PhysicalSize;
 use crate::native_frame::{D3d11CallbackFrameCopier, WgpuTextureImporter};
 use crate::{
     error::WeldError,
-    native_frame::{
-        Dx12SharedTexture, HostWgpuContext, ImportedTexture, NativeFrame,
-    },
+    native_frame::{Dx12SharedTexture, HostWgpuContext, ImportedTexture, NativeFrame},
     runtime::CefRuntime,
     surface::{
         CefSurfaceConfig, CefSurfaceEvent, CefSurfaceMode, CefSurfaceProducer, FocusDirection,
@@ -628,7 +626,9 @@ impl CefSurfaceProducer for WindowsCefProducer {
         &mut self,
         ctx: &HostWgpuContext,
     ) -> Result<Option<ImportedTexture>, WeldError> {
-        Ok(self.acquire_frame_with_mode(ctx)?.map(|(texture, _)| texture))
+        Ok(self
+            .acquire_frame_with_mode(ctx)?
+            .map(|(texture, _)| texture))
     }
 
     fn acquire_frame_with_mode(
