@@ -109,9 +109,32 @@ mod cef_backed {
     use std::sync::Arc;
 
     cef::wrap_render_process_handler! {
-        pub(crate) struct WeldRenderProcessHandler {}
+        pub(crate) struct WeldRenderProcessHandler {
+            messaging: crate::page_messages::BrowserSet,
+        }
 
         impl RenderProcessHandler {
+            fn on_browser_created(
+                &self,
+                browser: Option<&mut cef::Browser>,
+                extra_info: Option<&mut cef::DictionaryValue>,
+            ) {
+                crate::callback_boundary(|| self.messaging.created(browser, extra_info))
+            }
+
+            fn on_browser_destroyed(&self, browser: Option<&mut cef::Browser>) {
+                crate::callback_boundary(|| self.messaging.destroyed(browser))
+            }
+
+            fn on_context_created(
+                &self,
+                browser: Option<&mut cef::Browser>,
+                frame: Option<&mut cef::Frame>,
+                context: Option<&mut cef::V8Context>,
+            ) {
+                crate::callback_boundary(|| self.messaging.install(browser, frame, context))
+            }
+
             fn on_process_message_received(
                 &self,
                 _browser: Option<&mut cef::Browser>,
@@ -220,7 +243,7 @@ mod cef_backed {
 
     impl WeldApp {
         pub(crate) fn build(switches: Arc<Vec<(String, Option<String>)>>) -> cef::App {
-            Self::new(switches, WeldRenderProcessHandler::new())
+            Self::new(switches, WeldRenderProcessHandler::new(Default::default()))
         }
     }
 }

@@ -331,6 +331,7 @@ impl WindowsCefProducer {
                 find_handler,
                 scripts.clone(),
                 events.clone(),
+                config.surface.page_messages,
             );
 
             let window_info = cef::WindowInfo {
@@ -349,12 +350,13 @@ impl WindowsCefProducer {
             let url: cef::CefString = config.surface.initial_url.as_str().into();
             let mut request_context = crate::profile::create(_runtime, &config.surface)?;
 
+            let mut extra_info = crate::page_messages::extra_info(config.surface.page_messages);
             let create_started = cef::browser_host_create_browser(
                 Some(&window_info),
                 Some(&mut client),
                 Some(&url),
                 Some(&browser_settings),
-                None,
+                extra_info.as_mut(),
                 Some(&mut request_context),
             );
             if create_started == 0 {

@@ -201,6 +201,19 @@ run_case() {
     return
   fi
 
+  # The page passes once before the crash too, so only a verdict after the
+  # recovery shows that the replacement renderer has window.ipc.
+  if [ "$name" = "message-new" ]; then
+    if [ "$code" -eq 0 ] && sed '1,/recovering from/d' "$log" 2>/dev/null | grep -q 'verdict:PASS'; then
+      pass=$((pass + 1))
+      printf '  %-11s PASS  verdict:PASS from the replacement renderer\n' "$name"
+    else
+      fail=$((fail + 1))
+      printf '  %-11s FAIL  no verdict after recovery, exit=%s\n' "$name" "$code"
+    fi
+    return
+  fi
+
   # Match the whole line after "failed", not a restricted character class: the
   # macOS DevTools refusal reads `open_devtools() failed: ...`, and parentheses
   # are enough to slip past a tighter pattern and report a refusal as a pass.
@@ -306,6 +319,17 @@ run_case cookie-id 'COOKIES #4294967297|cookies #4294967297' \
 # a host building its own inspector pane depends on CDP, not the native window.
 run_case cdp 'CDP <- .*"result"' \
   WELD_URL="$PROBES/weld_anim_probe.html" WELD_CDP=Browser.getVersion
+
+# The page checks window.ipc itself and posts its verdict, so the receipt is a
+# message that crossed page to host after the replies crossed host to page.
+run_case message 'web message from file:[^ ]*weld_message_probe.html: "verdict:PASS"' \
+  WELD_URL="$PROBES/weld_message_probe.html" WELD_PAGE_MESSAGES=1
+run_case message-off 'title: "ipc:undefined"' \
+  WELD_URL="$PROBES/weld_message_probe.html"
+# A replacement renderer has to learn the setting too.
+run_case message-new 'recovering from' \
+  WELD_URL="$PROBES/weld_message_probe.html" WELD_PAGE_MESSAGES=1 \
+  WELD_CRASH_AFTER_SECS=4 WELD_RECOVER=1
 run_case visibility 'set_visible' \
   WELD_URL="$PROBES/weld_anim_probe.html" WELD_HIDE_CYCLE=1
 run_case devtools 'open_devtools' \

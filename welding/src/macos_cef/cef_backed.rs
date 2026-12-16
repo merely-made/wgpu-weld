@@ -591,6 +591,7 @@ cef::wrap_client! {
         find_handler: cef::FindHandler,
         scripts: Arc<crate::app::PendingScripts>,
         events: Arc<WebEventQueue>,
+        page_messages: bool,
     }
 
     impl Client {
@@ -633,7 +634,7 @@ cef::wrap_client! {
         fn on_process_message_received(
             &self,
             _browser: Option<&mut cef::Browser>,
-            _frame: Option<&mut cef::Frame>,
+            frame: Option<&mut cef::Frame>,
             source_process: cef::ProcessId,
             message: Option<&mut cef::ProcessMessage>,
         ) -> ::std::os::raw::c_int {
@@ -658,10 +659,11 @@ cef::wrap_client! {
                     }
                     return 1;
                 }
-                if name != "weld.message" { return 0; }
-                if let Some(args) = msg.argument_list() {
-                    let text = cef::CefString::from(&args.string(0)).to_string();
-                    self.events.push(CefSurfaceEvent::WebMessage(text));
+                let Some(event) = crate::page_messages::receive(self.page_messages, frame, msg) else {
+                    return 0;
+                };
+                if let Some(event) = event {
+                    self.events.push(event);
                 }
                 1
 
@@ -683,6 +685,7 @@ impl WeldClient {
         find_handler: cef::FindHandler,
         scripts: Arc<crate::app::PendingScripts>,
         events: Arc<WebEventQueue>,
+        page_messages: bool,
     ) -> cef::Client {
         Self::new(
             render_handler,
@@ -696,6 +699,7 @@ impl WeldClient {
             find_handler,
             scripts,
             events,
+            page_messages,
         )
     }
 }

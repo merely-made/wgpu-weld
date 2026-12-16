@@ -234,6 +234,8 @@ impl ApplicationHandler for DemoApp {
                 // WELD_CACHE_ROOT, which CEF uses as the root cache.
                 user_data_dir: std::env::var_os("WELD_PROFILE").map(Into::into),
                 devtools_protocol: std::env::var("WELD_CDP").is_ok(),
+                // WELD_PAGE_MESSAGES=1 gives pages window.ipc.postMessage.
+                page_messages: std::env::var("WELD_PAGE_MESSAGES").is_ok(),
                 // WELD_AUTH=user:pass answers auth challenges; unset
                 // declines them, which is the default.
                 handle_auth_challenges: std::env::var("WELD_AUTH").is_ok(),
@@ -646,9 +648,10 @@ impl DemoApp {
                     scripted::answer_permission_if_asked(&mut s.producer, &event);
                     scripted::finish_page_drag_if_started(&mut s.producer, &event);
                 },
-                CefSurfaceEvent::WebMessage(message) => {
-                    log::info!("web message: {message}");
-                    receipt(format_args!("web message: {message}"));
+                CefSurfaceEvent::WebMessage { message, url } => {
+                    eprintln!("weld demo: web message from {url}: {message:.80?}");
+                    receipt(format_args!("web message from {url}: {message:.80?}"));
+                    scripted::answer_ping(&mut s.producer, &message);
                 },
                 CefSurfaceEvent::ScriptCompleted { id, result } => match result {
                     Ok(json) => {

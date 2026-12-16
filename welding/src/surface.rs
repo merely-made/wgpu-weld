@@ -84,7 +84,14 @@ impl std::fmt::Display for WebRequestId {
 #[non_exhaustive]
 pub enum CefSurfaceEvent {
     Navigation(NavigationEvent),
-    WebMessage(String),
+    /// The page called `window.ipc.postMessage(message)`. Only surfaces with
+    /// [`CefSurfaceConfig::page_messages`] set receive these.
+    WebMessage {
+        message: String,
+        /// The main frame's URL as the browser process knows it. Any page the
+        /// surface loads can post, so check this before acting on a message.
+        url: String,
+    },
     /// The producer hit a terminal failure and cannot deliver further frames.
     /// The host should stop presenting the surface and recreate it.
     ProducerFailed {
@@ -129,7 +136,10 @@ mod web_event_tests {
     fn mixed_callbacks_keep_observation_order() {
         let events = WebEventQueue::default();
         let id = WebRequestId::new(u64::MAX);
-        events.push(CefSurfaceEvent::WebMessage("first".into()));
+        events.push(CefSurfaceEvent::WebMessage {
+            message: "first".into(),
+            url: "https://example.com/".into(),
+        });
         events.push(CefSurfaceEvent::ScriptCompleted {
             id,
             result: Ok("4".into()),
@@ -140,7 +150,8 @@ mod web_event_tests {
 
         assert!(matches!(
             events.poll(),
-            Some(CefSurfaceEvent::WebMessage(message)) if message == "first"
+            Some(CefSurfaceEvent::WebMessage { message, url })
+                if message == "first" && url == "https://example.com/"
         ));
         assert!(matches!(
             events.poll(),
@@ -633,6 +644,13 @@ pub struct CefSurfaceConfig {
     /// a single `Page.enable` produces a steady stream of events whether or not
     /// anything reads them.
     pub devtools_protocol: bool,
+    /// Let pages post to the host with `window.ipc.postMessage("text")`.
+    ///
+    /// Off by default: until it is set, pages have no `window.ipc` and the
+    /// browser process refuses any message sent as if they had. When set,
+    /// every page the surface navigates to gets it, in the main frame only,
+    /// and each call arrives as [`CefSurfaceEvent::WebMessage`].
+    pub page_messages: bool,
     /// Whether the host answers permission requests itself.
     ///
     /// Off by default, and for the same reason as `handle_auth_challenges`: an
@@ -682,6 +700,7 @@ impl Default for CefSurfaceConfig {
             prefer_accelerated: true,
             user_data_dir: None,
             devtools_protocol: false,
+            page_messages: false,
             handle_permission_requests: false,
             handle_auth_challenges: false,
             download_dir: None,
@@ -1141,6 +1160,9 @@ pub trait CefSurfaceProducer {
     fn send_keyboard_input(&mut self, event: KeyEvent) -> Result<(), WeldError>;
     fn move_focus(&mut self, direction: FocusDirection) -> Result<(), WeldError>;
 
+    /// Deliver a string to the page as a `message` event on `window`, with
+    /// `event.data` holding the string and `event.origin` set to `"weld"`.
+    /// Works whether or not [`CefSurfaceConfig::page_messages`] is set.
     fn post_web_message(&mut self, message: &str) -> Result<(), WeldError>;
 
     /// Take the next browser callback in producer-observed order.

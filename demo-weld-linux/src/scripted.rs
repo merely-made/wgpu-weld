@@ -517,3 +517,12 @@ pub fn recover_if_crashed<P: CefSurfaceProducer + ?Sized>(
         eprintln!("weld demo: repaint request failed: {e}");
     }
 }
+
+/// Answer a page's `ping:x` with `pong:x`, so one run covers both directions.
+pub fn answer_ping<P: CefSurfaceProducer + ?Sized>(producer: &mut P, message: &str) {
+    if let Some(rest) = message.strip_prefix("ping:")
+        && let Err(e) = producer.post_web_message(&format!("pong:{rest}"))
+    {
+        eprintln!("weld demo: post_web_message failed: {e}");
+    }
+}

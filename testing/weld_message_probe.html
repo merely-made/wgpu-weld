@@ -1,0 +1,57 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>message-probe</title>
+<style>
+  body { margin: 24px; background: #fff; font: 20px sans-serif; }
+  li.ok::marker { content: "ok  "; color: #080; }
+  li.bad::marker { content: "BAD  "; color: #b00; }
+  li { padding-left: 8px; margin-left: 24px; }
+</style>
+<h1>Page messages</h1>
+<!-- Run with WELD_PAGE_MESSAGES=1. The demo answers "ping:x" with "pong:x". -->
+<ol id="results"></ol>
+<iframe id="child" srcdoc="<p>child frame</p>" width="200" height="60"></iframe>
+<script>
+  const failures = [];
+  function check(name, ok) {
+    const item = document.createElement("li");
+    item.className = ok ? "ok" : "bad";
+    item.textContent = name;
+    results.append(item);
+    if (!ok) failures.push(name);
+  }
+  function finish() {
+    const verdict = failures.length ? "FAIL " + failures.join(", ") : "PASS";
+    document.title = "messages:" + verdict;
+    window.ipc.postMessage("verdict:" + verdict);
+  }
+  function throws(call) {
+    try { call(); return false; } catch (error) { return error.message.includes("takes one string"); }
+  }
+
+  if (typeof window.ipc === "undefined") {
+    document.title = "ipc:undefined";
+  } else {
+    const real = window.ipc.postMessage;
+    try { window.ipc = { postMessage() {} }; } catch (_) {}
+    try { window.ipc.postMessage = () => {}; } catch (_) {}
+    try { delete window.ipc; } catch (_) {}
+    check("window.ipc cannot be replaced", window.ipc?.postMessage === real);
+    check("an object is refused", throws(() => window.ipc.postMessage({ a: 1 })));
+    check("no argument is refused", throws(() => window.ipc.postMessage()));
+
+    const sent = ["one", "", "café \u{1F980}", "nul\0quote\"slash\\line\n ", "x".repeat(1 << 20)];
+    const got = [];
+    window.addEventListener("message", (event) => {
+      if (event.origin !== "weld") return;
+      got.push(event.data);
+      if (got.length < sent.length) return;
+      check("every reply matches, in order", sent.every((text, i) => got[i] === "pong:" + text));
+      finish();
+    });
+    window.addEventListener("load", () => {
+      check("a child frame has no window.ipc", typeof child.contentWindow.ipc === "undefined");
+      for (const text of sent) window.ipc.postMessage("ping:" + text);
+    });
+  }
+</script>

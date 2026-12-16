@@ -173,6 +173,8 @@ mod downloads;
 #[cfg_attr(not(feature = "cef-runtime"), allow(dead_code))]
 mod ime;
 #[cfg_attr(not(feature = "cef-runtime"), allow(dead_code))]
+mod page_messages;
+#[cfg_attr(not(feature = "cef-runtime"), allow(dead_code))]
 mod permissions;
 #[cfg_attr(not(feature = "cef-runtime"), allow(dead_code))]
 mod popup;

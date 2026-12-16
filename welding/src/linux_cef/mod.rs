@@ -218,6 +218,7 @@ impl LinuxCefProducer {
                 find_handler,
                 scripts.clone(),
                 events.clone(),
+                config.surface.page_messages,
             );
 
             let window_info = cef::WindowInfo {
@@ -244,12 +245,13 @@ impl LinuxCefProducer {
             // the host loop before it can create a browser.
             _runtime.do_message_loop_work();
 
+            let mut extra_info = crate::page_messages::extra_info(config.surface.page_messages);
             let browser = cef::browser_host_create_browser_sync(
                 Some(&window_info),
                 Some(&mut client),
                 Some(&url),
                 Some(&browser_settings),
-                None,
+                extra_info.as_mut(),
                 Some(&mut request_context),
             )
             .ok_or_else(|| {
