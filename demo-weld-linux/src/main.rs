@@ -274,7 +274,7 @@ impl ApplicationHandler for DemoApp {
                 self.fixture_result = Some(false);
                 el.exit();
                 return;
-            }
+            },
         };
 
         let host_ctx = HostWgpuContext::new(device, queue);
@@ -335,7 +335,7 @@ impl ApplicationHandler for DemoApp {
                 self.fixture_result = Some(false);
                 el.exit();
                 return;
-            }
+            },
         };
         log::info!("CEF browser created");
         // CEF starts a windowless browser in an unspecified visibility state;
@@ -675,7 +675,8 @@ impl ApplicationHandler for DemoApp {
                         welding::CefSurfaceEvent::Navigation(event) => {
                             log::info!("nav: {event:?}");
                             scripted::recover_if_crashed(&mut s.producer, &s.recover_url, &event);
-                            if let welding::NavigationEvent::PopupBrowserOpened { id, .. } = &event {
+                            if let welding::NavigationEvent::PopupBrowserOpened { id, .. } = &event
+                            {
                                 s.popup_surfaces
                                     .opened(*id, |id| s.producer.take_popup_browser(id));
                             }
@@ -817,13 +818,13 @@ impl ApplicationHandler for DemoApp {
                 // Unattended verdict, the same instrument demo-weld-mac uses:
                 // a window nobody is watching proves nothing, so read the
                 // imported pixels back and say what they were.
-                if let Some(limit) = exit_after_frames() {
-                    if s.frames_imported >= limit {
-                        self.fixture_result = Some(report(s));
-                        let _ = s.producer.close();
-                        el.exit();
-                        return;
-                    }
+                if let Some(limit) = exit_after_frames()
+                    && s.frames_imported >= limit
+                {
+                    self.fixture_result = Some(report(s));
+                    let _ = s.producer.close();
+                    el.exit();
+                    return;
                 }
 
                 let output = match s.surface.get_current_texture() {
@@ -963,8 +964,9 @@ impl ApplicationHandler for DemoApp {
 
 fn main() {
     // MUST be first: CEF re-invokes this binary for renderer/GPU/utility subprocesses.
-    let cef_path = cef::sys::get_cef_dir()
-        .expect("CEF runtime not found: rebuild the demo or set CEF_PATH to the matching distribution");
+    let cef_path = cef::sys::get_cef_dir().expect(
+        "CEF runtime not found: rebuild the demo or set CEF_PATH to the matching distribution",
+    );
     let sandbox = match std::env::var("WELD_SANDBOX").as_deref() {
         Ok("unsandboxed") => CefSandboxMode::UnsandboxedTrustedContent,
         Ok("sandboxed") | Err(std::env::VarError::NotPresent) => CefSandboxMode::Sandboxed,
@@ -1243,6 +1245,8 @@ fn frame_transfer() -> welding::FrameTransfer {
         Err(_) | Ok("prefer-gpu") => welding::FrameTransfer::PreferGpu,
         Ok("gpu-only" | "gpu") => welding::FrameTransfer::GpuOnly,
         Ok("cpu-only" | "cpu") => welding::FrameTransfer::CpuOnly,
-        Ok(value) => panic!("WELD_FRAME_TRANSFER must be prefer-gpu, gpu-only, or cpu-only; got {value}"),
+        Ok(value) => {
+            panic!("WELD_FRAME_TRANSFER must be prefer-gpu, gpu-only, or cpu-only; got {value}")
+        },
     }
 }

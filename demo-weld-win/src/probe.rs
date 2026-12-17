@@ -98,7 +98,9 @@ pub fn sample(
         .flat_map(|row| {
             let start = row * bytes_per_row as usize;
             data[start..start + width as usize * 4]
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .map(|pixel| [pixel[0], pixel[1], pixel[2], pixel[3]])
         })
         .collect();

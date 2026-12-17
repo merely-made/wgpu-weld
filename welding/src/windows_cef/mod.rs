@@ -35,9 +35,7 @@ use dpi::PhysicalSize;
 use crate::native_frame::{D3d11CallbackFrameCopier, WgpuTextureImporter};
 use crate::{
     error::WeldError,
-    native_frame::{
-        Dx12SharedTexture, HostWgpuContext, ImportedTexture, NativeFrame,
-    },
+    native_frame::{Dx12SharedTexture, HostWgpuContext, ImportedTexture, NativeFrame},
     runtime::CefRuntime,
     surface::{
         CefSurfaceConfig, CefSurfaceEvent, CefSurfaceMode, CefSurfaceProducer, FocusDirection,
@@ -378,15 +376,15 @@ impl WindowsCefProducer {
         };
 
         let render_handler = cef_backed::WeldRenderHandler::build(inner.clone());
-        let life_span_handler =
-            cef_backed::WeldLifeSpanHandler::build(life_span_state, popups.clone(), created.clone());
+        let life_span_handler = cef_backed::WeldLifeSpanHandler::build(
+            life_span_state,
+            popups.clone(),
+            created.clone(),
+        );
         let load_handler = cef_backed::WeldLoadHandler::build(inner.clone());
         let display_handler = cef_backed::WeldDisplayHandler::build(inner);
-        let request_handler = cef_backed::WeldRequestHandler::build(
-            events.clone(),
-            auth.clone(),
-            scripts.clone(),
-        );
+        let request_handler =
+            cef_backed::WeldRequestHandler::build(events.clone(), auth.clone(), scripts.clone());
         downloads.set_dir(config.download_dir.clone());
         let download_handler =
             cef_backed::WeldDownloadHandler::build(events.clone(), downloads.clone());
@@ -682,7 +680,9 @@ impl CefSurfaceProducer for WindowsCefProducer {
         &mut self,
         ctx: &HostWgpuContext,
     ) -> Result<Option<ImportedTexture>, WeldError> {
-        Ok(self.acquire_frame_with_mode(ctx)?.map(|(texture, _)| texture))
+        Ok(self
+            .acquire_frame_with_mode(ctx)?
+            .map(|(texture, _)| texture))
     }
 
     fn acquire_frame_with_mode(

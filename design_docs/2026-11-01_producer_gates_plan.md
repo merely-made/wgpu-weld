@@ -1,11 +1,12 @@
 # Producer gates plan: Weld's remaining gates and capability tail
 
-**Status (2026-12-16):** P9's page-to-host sender is implemented; its sync-seam
-item is open. P11's custom URL schemes and popup policy landed and
-pass their headed cases on Windows, Linux (AMD, XWayland) and macOS (M4).
-Cookie-change events closed: CEF has no API for them. `parent_window` and the
-composited popup mode remain. P13 landed 2026-12-12 for interrupted CEF
-downloads; its tests ran on Windows then, and on Linux and macOS with P11.
+**Status (2026-12-16):** in progress. P1, P6 and P13 are done. P2 targets CEF
+156 and lacks only the Intel iMac's rerun. P7 stays open: CEF 156 never calls
+the auth handler. P9's page-to-host sender landed; its sync-seam item is open.
+P11's custom URL schemes and popup policy landed and pass
+their headed cases on Windows, Linux (AMD, XWayland) and macOS (M4);
+cookie-change events closed, since CEF has no API for them, and `parent_window`
+and the composited popup mode remain. `welding` 0.15.1 was published 2026-12-06.
 
 **History:** 2026-11-01: cut from `2026-08-10_producer_parity_plan.md` and
 `2026-05-14_cef_accelerated_osr_plan.md`, both archived whole in
@@ -21,10 +22,8 @@ qualification (locked check, 60 library tests, sandboxed DX12 pixel smoke); the
 Linux headed-preflight repair committed (`5327970`, 2026-10-05). The GitHub
 workflows were removed 2026-10-28 (`a32955a`), so every run link in the archived
 plans is historical and gates live in local scripts and dated receipts. Open:
-the local gate mechanism including MSRV (P1), CEF 154 Linux and Metal hardware
-parity (P2), RADV native preflight acceptance (P3), Wayland-native (P4, D1),
-Linux import and renderer-death coverage (P5), wgpu-28 on hardware (P6), auth
-(P7), input (P8), the page-to-host bridge and sync seam (P9), printing (P10),
+CEF 156 hardware parity (P2), RADV native preflight acceptance (P3), Wayland-native (P4, D1),
+Linux import and renderer-death coverage (P5), auth (P7), input (P8), the page-to-host bridge and sync seam (P9), printing (P10),
 the unimplemented host surfaces (P11) and hygiene (P12).
 
 **For:** closing the distance between what `welding` implements and what has a
@@ -71,9 +70,11 @@ Carried from the archived plans and `DOC_README.md`:
 - `CefSurfaceCapabilities::probe` may not overstate. Every `Supported` is pinned
   by `probe_only_claims_what_is_wired` (`surface.rs:373`); a feature that lands
   flips its status and that test in one change.
-- CEF's paint handles are callback-scoped: Weld takes ownership inside the
-  callback (D3D11 copy on Windows, `CFRetain` on macOS, `dup(2)` on Linux) and
-  exposes only owned resources. After handoff to Graft the host does not close
+- CEF's paint handles are callback-scoped, and CEF repaints the storage behind
+  them. Weld copies the pixels before the callback returns (D3D11 shared
+  texture on Windows, host Metal texture on macOS, owned DMA-BUF on Linux, or
+  a CPU buffer, per D2) and exposes only those copies. A `CFRetain` or `dup(2)`
+  of CEF's handle is not enough. After handoff to Graft the host does not close
   the handle or fd.
 - Any CEF C API parameter that the C++ API takes by reference must be non-null;
   null buys a silent no-op. UI-thread-only getters (`zoom_level`,
@@ -95,33 +96,45 @@ Carried from the archived plans and `DOC_README.md`:
 
 ### P1. Local gate mechanism after CI removal
 
-`a32955a` deleted `hardware-headed.yml`, `hardware-parity.yml`, `msrv.yml`,
-`rust-policy.yml` and `wgpu-matrix.yml`. What those ran has no replacement: the
-MSRV lane (library compile on `rust-version` 1.97.1 with `-D warnings`, tests on
-the `wgpu-28` row, plus a separate `cef-runtime` lane on three operating
-systems), the nine-row OS by wgpu-version library matrix, the three CEF demo
-builds, rustfmt and a manifest-policy check (first-party `rust-version`
-declarations resolved on 1.97.1 and 1.99.1). `scripts/parity-battery.sh` survives
-but its `WELD_SKIP_CASES` lists lived in the deleted workflows.
+**Done 2026-12-16.** `a32955a` deleted five workflows. Their gates now live here:
 
-Done when each removed gate has a local command or script in `scripts/`, or a
-recorded decision to drop it with the reason; MSRV's home is decided (Q1) and a
-dated receipt shows the library compiling on 1.97.1 and testing green; and the
-parity battery's documented per-host skips are written down beside the script.
+| removed gate | where it runs now |
+| --- | --- |
+| rustfmt | `scripts/ci.py` |
+| manifest policy (one `rust-version`) | `scripts/ci.py`, read from the manifests |
+| wgpu 28/29/30 library matrix, three systems | `scripts/ci.py` on each fleet host, with clippy and tests on every row |
+| MSRV library compile, with `cef-runtime` | `scripts/ci.py`, `cargo +<rust-version> check` on every row |
+| three CEF demo builds | `scripts/ci.py`, with clippy |
+| headed pixel fixture and parity battery | `scripts/parity-battery.sh`, run by hand on a logged-in host |
+| per-host skip lists | `scripts/parity-skips.tsv`, with a reason per case |
 
-### P2. CEF 154 Linux and Metal hardware parity
+Two things changed on purpose. Clippy denies every warning except the
+missing-documentation and function-length lints, which the workspace still
+reports as debt. The MSRV check does not deny warnings: an older compiler's
+lints made the old lane fail without saying anything about support.
 
-Only Windows has CEF 154 runtime receipts (2026-10-07). Linux and both Macs
-last passed on CEF 151 or earlier; `README.md` says fresh CEF 154 Linux/Metal
-runtime parity remains open.
+### P2. CEF 156 hardware parity on four hosts
 
-Done when, on the Fedora ThinkPad (AMD Renoir / RADV), the M4 iMac (macOS 26,
-arm64) and the Intel iMac (macOS 15.7): a fresh isolated build of the committed
-source runs the sandboxed pixel fixture to its pixel verdict (readback on Metal;
-the Linux verdict per P3), the parity battery reaches PASS or a named SKIP on
-every case with no FAIL, and the macOS popup behaviour is recorded per
-generation (full path on 26 / arm64, absent on 15.7 / Intel). Receipts name the
-CEF build each host measured. After P3 for Linux.
+Retargeted from CEF 154 on 2026-12-16, because `main` resolves CEF 156
+(`cef` `156.7.0+156.0.31`).
+
+Done when, on Windows (RTX 4060), the Fedora ThinkPad (AMD Renoir / RADV), the
+M4 iMac and the Intel iMac: a fresh build of the committed source runs the
+sandboxed pixel fixture to its pixel verdict, and the parity battery reaches
+PASS or a listed SKIP on every case with no FAIL, with the popup behaviour
+recorded per macOS generation. Receipts name the CEF build each host measured.
+P3 still owns the Linux session preflight.
+
+| host, CEF 156.0.31 | battery | date |
+| --- | --- | --- |
+| Windows 11, RTX 4060 | 24 pass | 2026-12-16 |
+| macOS 26, M4 iMac | 24 pass, `<select>` popup included | 2026-12-16 |
+| Fedora, AMD Renoir / RADV (XWayland) | 23 pass, `crash` skipped (P5) | 2026-12-16 |
+| macOS 15.8, Intel iMac | 14 pass, `popup` skipped, 3 fail | 2026-11-25, before `97bef6b` |
+
+Open: the Intel iMac. Its three failures outlived the launcher at exit, and
+`97bef6b` has since made the demo wait for the browser to close before shutting
+CEF down. It needs a rerun from a logged-in `markik` desktop.
 
 ### P3. RADV native session-preflight acceptance as a local-script gate
 
@@ -130,7 +143,10 @@ with discovery of the runner's active Wayland session
 (`scripts/assert-active-wayland-session.sh`), and `scripts/test-active-wayland-session.sh`
 covers rotated-ID admission and inactive, X11, other-user, no-session,
 query-failure and missing-property refusals. Eight mocked cases passed under Git
-Bash on Windows; it has not run on the ThinkPad.
+Bash on Windows. On 2026-12-16 the same cases passed on the ThinkPad, the
+preflight accepted its live Wayland session, and the battery's `import` pixel
+case passed straight after. The refusal control there (inactive or X11 session)
+has not run.
 
 Done when, on the ThinkPad in an active native Wayland session, the mocked test
 passes natively, the preflight passes against the real session, and a CEF pixel
@@ -180,12 +196,10 @@ passages are made true to the receipts either way.
 
 ### P6. wgpu-28 on hardware
 
-The `wgpu-28` row compiles on all three hosts and is configuration-tested; no
-one has run it on hardware, and `wgpu-29` retains live DX12 and Metal receipts
-only. Done when a headed import receipt exists on each path for `wgpu-28`
-(demos built against that row), or the README and crate docs say "compiles,
-not exercised" in the place a consumer looks, with the row kept or dropped by
-decision.
+**Done 2026-12-16 (D6).** The row stays. It compiles, passes clippy and runs the
+library tests on every fleet host through `scripts/ci.py`. No headed import has
+run on it, and `welding/README.md`'s row table says so. `wgpu-29` retains live
+DX12 and Metal receipts only.
 
 ### P7. Auth challenges (W7b)
 
@@ -193,14 +207,16 @@ decision.
 path (`answer_auth`, `cancel_auth`) behind it, and CEF has never been seen to
 call it: a probe counted zero invocations against a top-level 401 that Chromium
 failed with `ERR_INVALID_AUTH_CREDENTIALS`, with and without the Alloy runtime
-style. That observation was on CEF 147; proxy auth was never tried. The probe
-reports `Partial`, and its reason text still says CEF 147 (`surface.rs:317`).
+style, on CEF 147.
 
-Done when, on CEF 154, a probe records whether CEF calls the handler for server
-auth and for a proxy challenge; then either an `answer_auth` round trip reaches
-the page (page-reported status) on all three and the probe flips to `Supported`
-together with its pin test, or the cause is recorded and the `Partial` reason
-text is updated to name CEF 154.
+Re-measured 2026-12-16 on CEF 156, Windows: no call for a top-level 401, a 401
+on a fetch, a 401 on an iframe, or a proxy 407 (Findings). The probe stays
+`Partial` and its reason names CEF 156.
+
+Done when an `answer_auth` round trip reaches the page (page-reported status) on
+all three producers and the probe flips to `Supported` with its pin test, by
+whatever CEF route can deliver the challenge, or the plan records that none can.
+`testing/auth_probe_server.py` serves the challenges.
 
 ### P8. Input: pen and macOS parity
 
@@ -237,11 +253,11 @@ text is updated to name CEF 154.
 
 ### P10. Printing
 
-- **macOS printer output.** The probe reports `printer: Supported` off Linux
-  (`surface.rs:339`), but only Windows has a physical-output receipt (Brother
-  queue, job `Complete`, PrintService event 307). Done when a macOS print job
-  reaches a printer or a print-to-file queue with a receipt, or the probe reports
-  `Partial` on macOS until then, flipped with its pin test.
+- **macOS printer output.** Only Windows has a physical-output receipt (Brother
+  queue, job `Complete`, PrintService event 307). Since 2026-12-16 the probe
+  reports `Partial` on macOS, with its pin test. Done when a macOS print job
+  reaches a printer or a print-to-file queue with a receipt and the probe flips
+  back to `Supported`.
 - **Linux print (design call).** Linux CEF has no built-in dialog; it needs an
   embedder `CefPrintHandler` with printer UI and spooler, and Weld refuses
   rather than shelling out to `lp`. Done when Q2 is decided; if a handler is
@@ -291,13 +307,11 @@ Each lands with its probe field and pin test.
   reason. Done when a table of the differences exists with a decision per item
   (align or leave); alignment is by convention, not a shared crate, and a
   breaking change is ridden on the Scry 0.8 train if Q5 says so.
-- **Module size.** The 600-line ceiling no longer holds (`surface.rs` is 1653
-  lines). Done when Q6 is decided; the fact is recorded, not acted on.
-- **Stale claims.** The `welding/Cargo.toml:54` comment says "Pin the reviewed
-  interop ABI exactly" above a caret requirement; `README.md:27`, `:77` and
-  `welding/README.md:77-79` describe CI jobs that no longer exist. Done when each
-  statement matches the code and receipts (the Cargo comment follows the Graft
-  train; the READMEs follow P4).
+- **Module size.** The 600-line ceiling no longer holds (`surface.rs` is over
+  1,700 lines); `line-ceiling.toml` lists the exceptions. Done when Q6 is
+  decided; the fact is recorded, not acted on.
+- **Stale claims.** Done 2026-12-16: the `welding/Cargo.toml` interop comment and
+  the README passages about deleted CI jobs no longer say either thing.
 - **Receipts location.** Done 2026-12-12 (D3): the CEF 154 Windows and rustfmt
   receipts moved to `Code/testing/wgpu-weld/receipts/`.
 
@@ -310,14 +324,8 @@ transfer. The host owns the directory, page and presentation.
 
 ## Open questions
 
-- **Q1. Where does the MSRV lane live?** The deleted `msrv.yml` ran on release
-  tags and on demand, not per push (a per-push `-D warnings` lane went red
-  whenever the newer toolchain linted something 1.97.1 does not).
-  `rust-version` is 1.97.1 while `rust-toolchain.toml` pins 1.99.1, so the lane
-  needs an explicit 1.97.1 run. Options: (a) a `scripts/` command in this repo
-  run at release, matching the old cadence (recommended); (b) a shared family
-  script in another repository, cited by path from here; (c) a per-push local
-  hook. Canonical policy: `mere/design_docs/2026-08-12_family_composition_thesis_brief.md`.
+- **Q1. Where does the MSRV lane live?** Settled 2026-12-16 by P1: in
+  `scripts/ci.py`, so the fleet runs it on every commit to `main`.
 - **Q2. Linux print.** Build an embedder `CefPrintHandler` with host-supplied
   printer UI and spooler, or stay `Unsupported` by design (current).
 - **Q3. Popup-browser policy shape.** Settled by D5. Deny and report (current), allow with a
@@ -326,14 +334,31 @@ transfer. The host owns the directory, page and presentation.
 - **Q4. Composited popup mode.** Build now, on a consumer's request, or drop.
 - **Q5. Vocabulary alignment.** Ride the Scry 0.8 breaking release (a
   `welding` 0.16) or leave the names diverged.
-- **Q6. Re-split oversized modules?** Seven files exceed 1000 lines
-  (`surface.rs` 1653; the three `*_cef/mod.rs` 1115-1232; the three
-  `cef_backed.rs` 1012-1056). Re-split, or accept the size.
+- **Q6. Re-split oversized modules?** On 2026-12-16 six library files exceed 1000
+  lines: `surface.rs` 1,741, `windows_cef/mod.rs` 1,579, `macos_cef/mod.rs`
+  1,484, `macos_cef/cef_backed.rs` 1,357, `linux_cef/mod.rs` 1,248 and
+  `windows_cef/cef_backed.rs` 1,190. Re-split, or
+  accept the size.
 - **Q7. Receipts under `docs/receipts/`.** Decided 2026-12-12 by D3.
 - **Q8. Is an NVIDIA proprietary Linux host available** to measure P5, or does
   the claim drop?
 
 ## Decisions
+
+- **D7, page messages name their page and are opt-in (2026-12-16), settles
+  P9's bridge:** `WebMessage` carries the page's URL. Mark: "if it complies with
+  standards, then sure". It does: the HTML standard tells a receiver to check the
+  sender's origin, which a URL gives a host, and WebView2 and wry both report
+  the document's URI. `CefSurfaceConfig::page_messages` is off by default
+  (Mark: "ok").
+
+  Links: area messaging · plans producer_gates · summary Page messages carry the sending page's URL and are off unless the host turns them on.
+
+- **D6, the wgpu 28 row stays (2026-12-16), settles P6:** Mark: "Keep. No reason
+  to lose compatibility." It is compiled, linted and tested on the fleet;
+  hardware import on it stays unmeasured and is described that way.
+
+  Links: area compatibility · plans producer_gates · summary Keep the wgpu 28 row; say it is tested but not run on hardware.
 
 - **D5, the host chooses what a popup does (2026-12-16), settles Q3:**
   `CefSurfaceConfig::popup_policy` offers every shape Q3 listed rather than one:
@@ -384,6 +409,21 @@ transfer. The host owns the directory, page and presentation.
   a build with it missed 0 of 6, after missing 2 of 4 in earlier runs while
   other builds were running. The battery's `crash` case passes anyway,
   because it checks that recovery was attempted, not that the page loaded.
+- 2026-12-16: CEF 156 never called `GetAuthCredentials` on Windows, the M4 or
+  AMD Linux. A top-level 401 and a proxy 407 failed with
+  `ERR_INVALID_AUTH_CREDENTIALS`. A 401 on a fetch left the promise pending,
+  and one on an iframe never finished loading. On Windows the top-level and
+  fetch cases were repeated with `handle_auth_challenges` off and did the same,
+  so the documented decline does not reach those requests either. The probe
+  server logged each request arriving without credentials, and other CEF events
+  arrived normally in the same runs.
+- 2026-12-16: on AMD Linux a page that fails on a proxy 407 can crash CEF 156 at
+  shutdown: 7 of 9 runs ended in SIGSEGV inside `CefShutdown`, destroying a
+  Chromium `StatusIconWidget`. None of 16 control runs did (default page, a
+  `data:` page behind the same proxy, an unreachable proxy, a `data:` page with
+  no proxy). Cause not found; it looks like UI Chromium made for the challenge.
+- 2026-12-16: `welding/Cargo.toml` requires `grafting` 0.6.2 and a fresh
+  resolve takes 0.6.5. This replaces the 0.6.0 entry below.
 - 2026-12-16: CEF has no cookie-change hook. `cef_cookie_manager_t` in CEF 156
   visits, sets, deletes and flushes, and nothing else. The probe's reason says so.
 - 2026-12-16: scheme names and rules must match in every CEF process. Weld
@@ -465,6 +505,10 @@ transfer. The host owns the directory, page and presentation.
   on Windows and the M4 and waits on P5 for Linux. The Intel iMac passed the
   library tests only: another user holds its console, so the demo cannot launch.
   Popup surfaces inherit the setting (`message-pop`).
+- 2026-12-16: P1 and P6 closed. `scripts/ci.py` passed in full on Windows, AMD
+  Linux, the M4 and the Intel iMac. P2's battery ran on three of four hosts,
+  with P11's six new cases.
+  P7 re-measured on CEF 156. The macOS print probe now reports `Partial`.
 - 2026-11-01: cut from the producer parity plan and the CEF accelerated OSR
   plan after a closure audit; both archived whole in `archive_docs/2026-11-01/`
   with corrections marked "Archive note". Draft awaiting the maintainer's review;
