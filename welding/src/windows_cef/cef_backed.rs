@@ -113,11 +113,10 @@ cef::wrap_render_handler! {
                     } else {
                         &self.handler.frame_slot
                     };
-                    if let Some(mut stale) = crate::callback_lock(frame_slot).take() {
-                        if let Some(lease) = stale.take_pool_lease() {
+                    if let Some(mut stale) = crate::callback_lock(frame_slot).take()
+                        && let Some(lease) = stale.take_pool_lease() {
                             lease.cancel_pending();
                         }
-                    }
                 }
             })
         }
@@ -194,15 +193,12 @@ cef::wrap_render_handler! {
                     return;
                 };
                 let reusable = !is_popup && callback_copier.reuse_enabled();
-                if reusable {
-                    if let Some(mut stale) =
+                if reusable
+                    && let Some(mut stale) =
                         crate::callback_lock(&self.handler.frame_slot).take()
-                    {
-                        if let Some(lease) = stale.take_pool_lease() {
+                        && let Some(lease) = stale.take_pool_lease() {
                             lease.cancel_pending();
                         }
-                    }
-                }
                 #[cfg(debug_assertions)]
                 let inject_copy_failure =
                     std::env::var_os("WELD_TEST_FORCE_D3D_COPY_FAILURE").is_some();
@@ -268,11 +264,9 @@ cef::wrap_render_handler! {
                                     };
                                     if let Some(mut stale) =
                                         crate::callback_lock(frame_slot).take()
-                                    {
-                                        if let Some(lease) = stale.take_pool_lease() {
+                                        && let Some(lease) = stale.take_pool_lease() {
                                             lease.cancel_pending();
                                         }
-                                    }
                                 }
                                 Err(cpu_error) => {
                                     let message = format!(

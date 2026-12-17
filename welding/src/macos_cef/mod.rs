@@ -6,12 +6,13 @@
 
 //! macOS CEF producer: accelerated OSR via `OnAcceleratedPaint` / `IOSurfaceRef`.
 //!
-//! # IOSurface retain / release contract
+//! # IOSurface lifetime
 //!
-//! `CefAcceleratedPaintInfo::shared_texture_handle` on macOS is an
-//! `IOSurfaceRef` (`*mut c_void`). Under `cef-runtime` the `on_accelerated_paint`
-//! callback retains the surface via `CFRetain` before returning, and the Metal
-//! importer releases it after wrapping it in a `MTLTexture`.
+//! `CefAcceleratedPaintInfo::shared_texture_handle` is an `IOSurfaceRef` from
+//! CEF's pool, valid only for the callback. `on_accelerated_paint` copies it
+//! into a Metal texture on the host's device and waits for that copy before it
+//! returns, so no frame aliases CEF's surface. Retaining the surface would keep
+//! the memory alive but not stop CEF from painting over it.
 
 use std::sync::{Arc, Mutex};
 
@@ -198,16 +199,15 @@ impl MacosCefProducer {
         host_context: Option<&HostWgpuContext>,
         frame_transfer: crate::FrameTransfer,
     ) -> Result<(), WeldError> {
-        if frame_transfer == crate::FrameTransfer::GpuOnly {
-            if let Some(host) = host_context {
-                if host.backend != crate::native_frame::InteropBackend::Metal {
-                    return Err(crate::native_frame::ImportError::BackendMismatch {
-                        frame: crate::native_frame::NativeFrameKind::MetalTextureRef,
-                        wgpu: host.backend,
-                    }
-                    .into());
-                }
+        if frame_transfer == crate::FrameTransfer::GpuOnly
+            && let Some(host) = host_context
+            && host.backend != crate::native_frame::InteropBackend::Metal
+        {
+            return Err(crate::native_frame::ImportError::BackendMismatch {
+                frame: crate::native_frame::NativeFrameKind::MetalTextureRef,
+                wgpu: host.backend,
             }
+            .into());
         }
         if frame_transfer == crate::FrameTransfer::GpuOnly && host_context.is_none() {
             return Err(crate::native_frame::ImportError::InvalidFrame(
@@ -675,7 +675,9 @@ impl CefSurfaceProducer for MacosCefProducer {
         &mut self,
         ctx: &HostWgpuContext,
     ) -> Result<Option<ImportedTexture>, WeldError> {
-        Ok(self.acquire_frame_with_mode(ctx)?.map(|(texture, _)| texture))
+        Ok(self
+            .acquire_frame_with_mode(ctx)?
+            .map(|(texture, _)| texture))
     }
 
     fn acquire_frame_with_mode(
@@ -1432,27 +1434,6 @@ impl CefSurfaceProducer for MacosCefProducer {
     }
 }
 
-#[cfg(test)]
-mod transfer_tests {
-    use super::*;
-
-    #[test]
-    fn cpu_and_preferred_transfer_allow_safe_software_frames_without_host_device() {
-        assert!(MacosCefProducer::validate_transfer(None, crate::FrameTransfer::CpuOnly).is_ok());
-        assert!(MacosCefProducer::validate_transfer(None, crate::FrameTransfer::PreferGpu).is_ok());
-    }
-
-    #[test]
-    fn gpu_only_rejects_missing_host_device() {
-        assert!(matches!(
-            MacosCefProducer::validate_transfer(None, crate::FrameTransfer::GpuOnly),
-            Err(WeldError::Import(
-                crate::native_frame::ImportError::InvalidFrame(_)
-            ))
-        ));
-    }
-}
-
 fn pending(op: &'static str) -> WeldError {
     WeldError::BrowserOp(format!(
         "{op}: requires `cef-runtime` feature or pending wiring"
@@ -1479,4 +1460,25 @@ fn escape_js_string(s: &str) -> String {
     }
     out.push('"');
     out
+}
+
+#[cfg(test)]
+mod transfer_tests {
+    use super::*;
+
+    #[test]
+    fn cpu_and_preferred_transfer_allow_safe_software_frames_without_host_device() {
+        assert!(MacosCefProducer::validate_transfer(None, crate::FrameTransfer::CpuOnly).is_ok());
+        assert!(MacosCefProducer::validate_transfer(None, crate::FrameTransfer::PreferGpu).is_ok());
+    }
+
+    #[test]
+    fn gpu_only_rejects_missing_host_device() {
+        assert!(matches!(
+            MacosCefProducer::validate_transfer(None, crate::FrameTransfer::GpuOnly),
+            Err(WeldError::Import(
+                crate::native_frame::ImportError::InvalidFrame(_)
+            ))
+        ));
+    }
 }

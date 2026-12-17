@@ -174,7 +174,7 @@ pub enum CefSurfaceMode {
     AcceleratedPaint,
     /// Owned CPU pixels from software paint or a producer-side copy.
     /// Available regardless of GPU support; requires a texture upload per frame.
-    #[cfg(any(feature = "cpu-paint-fallback",feature = "cef-runtime"))]
+    #[cfg(any(feature = "cpu-paint-fallback", feature = "cef-runtime"))]
     CpuPaint,
     /// No viable surface path (missing CEF GPU support or unsupported OS).
     Unsupported,
@@ -235,12 +235,13 @@ impl CefSurfaceCapabilities {
             target_os = "macos"
         ));
         let accelerated_paint_available = runtime_feature_enabled && supported_platform;
-        let cpu_paint_available =
-            runtime_feature_enabled && supported_platform && cfg!(any(feature = "cpu-paint-fallback", feature = "cef-runtime"));
+        let cpu_paint_available = runtime_feature_enabled
+            && supported_platform
+            && cfg!(any(feature = "cpu-paint-fallback", feature = "cef-runtime"));
         let preferred_mode = if accelerated_paint_available {
             CefSurfaceMode::AcceleratedPaint
         } else {
-            #[cfg(any(feature = "cpu-paint-fallback",feature = "cef-runtime"))]
+            #[cfg(any(feature = "cpu-paint-fallback", feature = "cef-runtime"))]
             {
                 if cpu_paint_available {
                     CefSurfaceMode::CpuPaint
@@ -248,7 +249,7 @@ impl CefSurfaceCapabilities {
                     CefSurfaceMode::Unsupported
                 }
             }
-            #[cfg(not(any(feature = "cpu-paint-fallback",feature = "cef-runtime")))]
+            #[cfg(not(any(feature = "cpu-paint-fallback", feature = "cef-runtime")))]
             {
                 CefSurfaceMode::Unsupported
             }
@@ -311,12 +312,12 @@ impl CefSurfaceCapabilities {
             // `cancel_download` says so plainly when the directory is unset.
             downloads: BrowserFeatureStatus::Supported,
             // The handler is registered and the answer path is implemented,
-            // but CEF has never been seen to call it. A probe inside
-            // GetAuthCredentials counted zero invocations against a top-level
-            // 401 that Chromium itself failed with ERR_INVALID_AUTH_CREDENTIALS,
-            // with and without CEF_RUNTIME_STYLE_ALLOY, while other methods on
-            // that same handler fire normally. Proxy authentication is
-            // untested.
+            // but CEF has never been seen to call it. On CEF 156 a top-level
+            // 401 and a proxy 407 failed inside Chromium with
+            // ERR_INVALID_AUTH_CREDENTIALS, and a 401 on a fetch or an iframe
+            // left that request waiting, all without reaching the host.
+            // testing/auth_probe_server.py serves each of those challenges.
+            //
             // Both CEF permission callbacks are registered and answerable;
             // a page's own geolocation success callback has been seen to fire
             // after grant_permission on Windows.
@@ -326,7 +327,8 @@ impl CefSurfaceCapabilities {
             // real protocol result and Page.enable subscribes.
             devtools_protocol: BrowserFeatureStatus::Supported,
             auth_challenges: BrowserFeatureStatus::Partial(
-                "GetAuthCredentials is wired and answerable, but CEF 147 was not                  observed to call it for server auth; proxy auth untested",
+                "GetAuthCredentials is wired and answerable, but CEF 156 was not observed to \
+                 call it for server or proxy auth",
             ),
             // Two unrelated things share this name. Widget surfaces (select
             // dropdowns, autocomplete) are rendered: see `acquire_popup`.
@@ -343,11 +345,16 @@ impl CefSurfaceCapabilities {
             context_menus: BrowserFeatureStatus::Supported,
             console_messages: BrowserFeatureStatus::Supported,
             // Windows and macOS have a Chromium-owned native print dialog.
+            // Only Windows has been seen to deliver a job to a printer.
             // Linux CEF has none. welding implements CefPrintHandler there and
             // produces the print-ready PDF, but the dialog and the spooler are
             // the host's, so a host that ignores the events prints nothing.
-            #[cfg(not(target_os = "linux"))]
+            #[cfg(not(any(target_os = "linux", target_os = "macos")))]
             printer: BrowserFeatureStatus::Supported,
+            #[cfg(target_os = "macos")]
+            printer: BrowserFeatureStatus::Partial(
+                "the native print dialog is wired; no macOS print job has been verified",
+            ),
             #[cfg(target_os = "linux")]
             printer: BrowserFeatureStatus::Partial(
                 "no native dialog or spooler: set CefSurfaceConfig::handle_print_requests, \
@@ -459,8 +466,10 @@ mod capability_tests {
         // Not wired. These carry a reason string rather than a bare status so
         // a host can report *why* to its own user.
         assert_eq!(caps.context_menus, BrowserFeatureStatus::Supported);
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         assert_eq!(caps.printer, BrowserFeatureStatus::Supported);
+        #[cfg(target_os = "macos")]
+        assert!(matches!(caps.printer, BrowserFeatureStatus::Partial(_)));
         #[cfg(target_os = "linux")]
         assert!(matches!(caps.printer, BrowserFeatureStatus::Partial(_)));
         assert_eq!(caps.drag_drop, BrowserFeatureStatus::Supported);
@@ -1506,7 +1515,7 @@ pub(crate) fn context_menu_targets(flags: u32) -> Vec<ContextMenuTarget> {
     }
     let mut rest = flags & !seen;
     while rest != 0 {
-        let bit = rest & rest.wrapping_neg();
+        let bit = rest.isolate_lowest_one();
         out.push(ContextMenuTarget::Other(bit));
         rest &= !bit;
     }

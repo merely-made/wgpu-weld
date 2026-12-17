@@ -214,11 +214,11 @@ context menus were verified on all three platforms. On `main`, an interrupted
 download now emits final progress and `DownloadFinished` with CEF's reason
 code even without a completion flag. This is separate from those earlier
 platform runs. `GetAuthCredentials` is wired and
-answerable but CEF has never been observed to call it. W8's code is complete:
+answerable but CEF, through 156, has never been observed to call it. W8's code is complete:
 host/page drag-drop, direct touch, correlated PNG snapshots, and one CEF
 `RequestContext` per producer are verified on all three. System printing reaches CEF's native
-dialog on Windows and is wired on macOS. On Linux, where CEF has no dialog, the
-host supplies it and the spooler, and Weld delivers a print-ready PDF. W9, the
+dialog on Windows and is wired but unverified on macOS (reported as partial). On Linux, where CEF has
+no dialog, the host supplies it and the spooler, and Weld delivers a print-ready PDF. W9, the
 Chrome DevTools Protocol, is done and verified on all three: its unwrapped JSON wire format lets
 an existing CDP client drive an off-screen browser.
 

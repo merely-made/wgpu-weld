@@ -8,6 +8,10 @@ import sys
 
 
 CRATES_IO = "registry+https://github.com/rust-lang/crates.io-index"
+# Every clippy warning fails the gate except the two documentation lints and
+# the function-length lint, which the workspace reports as existing debt.
+CLIPPY_POLICY = ["--", "-D", "warnings", "-A", "clippy::missing_errors_doc",
+                 "-A", "clippy::missing_panics_doc", "-A", "clippy::too_many_lines"]
 
 
 def cargo(*args, capture=False):
@@ -30,9 +34,14 @@ def graph(*selection, major="30"):
 
 def main():
     os.chdir(os.environ.get("WGPU_FLEET_CHECKOUT", Path(__file__).resolve().parents[1]))
+    cargo("fmt", "--all", "--check")
     metadata = json.loads(cargo("metadata", "--no-deps", "--format-version", "1", capture=True))
     members = {Path(p["manifest_path"]).parent.resolve() for p in metadata["packages"]}
+    library = next(p for p in metadata["packages"] if p["name"] == "welding")
+    msrv = library["rust_version"]
     for package in metadata["packages"]:
+        if package["rust_version"] != msrv:
+            sys.exit(f"{package['name']}: rust-version {package['rust_version']}, expected {msrv}")
         for dependency in package["dependencies"]:
             name = f"{package['name']} -> {dependency['name']}"
             if dependency.get("path") and Path(dependency["path"]).resolve() not in members:
@@ -45,7 +54,7 @@ def main():
     for package in resolved["packages"]:
         if package["id"] not in resolved["workspace_members"] and package["source"] != CRATES_IO:
             sys.exit(f"{package['id']}: resolved outside crates.io")
-    library = next(p for p in metadata["packages"] if p["name"] == "welding")
+    demo = {"win32": "demo-weld-win", "darwin": "demo-weld-mac", "linux": "demo-weld-linux"}[sys.platform]
     for feature in sorted(library["features"]):
         match = re.fullmatch(r"wgpu-(\d+)", feature)
         if match:
@@ -55,10 +64,13 @@ def main():
             runtime = [*row, "--features", "cef-runtime,cpu-paint-fallback"]
             graph(*runtime, major=match[1])
             cargo("check", *runtime)
-    demo = {"win32": "demo-weld-win", "darwin": "demo-weld-mac", "linux": "demo-weld-linux"}[sys.platform]
+            cargo("clippy", "--all-targets", *runtime, *CLIPPY_POLICY)
+            # The support floor promised to consumers, on every row they can pick.
+            cargo(f"+{msrv}", "check", "--lib", *runtime)
+            cargo("test", "--lib", *runtime)
     graph("-p", demo)
+    cargo("clippy", "--all-targets", "-p", demo, *CLIPPY_POLICY)
     cargo("test", "-p", "welding", "--lib")
-    cargo("test", "-p", "welding", "--lib", "--features", "cef-runtime")
     cargo("build", "-p", demo)
 
 

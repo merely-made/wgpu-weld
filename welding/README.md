@@ -44,7 +44,7 @@ How far each row has been taken:
 | --- | --- |
 | `wgpu-30` (default) | live GPU-import receipts on all three paths; the current Graft-backed wrappers compile on Windows, Apple Silicon, and AMD/RADV Linux |
 | `wgpu-29` | compiles on all three hosts; DX12 and Metal retain their live receipts, while content-preserving CEF DMABUF import now returns a typed version error |
-| `wgpu-28` | compiles on all three hosts; **not** exercised on hardware, and CEF DMABUF import returns the same typed version error |
+| `wgpu-28` | compiles and passes the library tests on all three hosts; **not** exercised on hardware, and CEF DMABUF import returns the same typed version error |
 
 Version 0.15.0 targets CEF 154 (`154.5.0+154.0.34`, Chromium
 `154.0.8037.98`) through `cef` 154.5.0, and needs those CEF binaries at
@@ -98,7 +98,17 @@ host and GPU named in their local receipts.
 CEF 147 and 0.12.1 moved the published line to 151. The library compiled
 unchanged across those Chromium majors.
 
-`scripts/parity-battery.sh` ran on all four machines on 2026-08-17:
+On CEF 156 (`156.0.31`), `scripts/parity-battery.sh` gave these results; cases a
+host is known not to support are listed in `scripts/parity-skips.tsv`:
+
+| machine | result | date |
+| --- | --- | --- |
+| Windows 11, RTX 4060 | 24 pass | 2026-12-16 |
+| Fedora, AMD Renoir/RADV | 23 pass, 1 skip (renderer crash) | 2026-12-16 |
+| macOS 26, Apple M4 | 24 pass | 2026-12-16 |
+| macOS 15.8, Intel iMac | 14 pass, 1 skip, 3 fail at exit; not yet rerun | 2026-11-25 |
+
+On CEF 151 it ran on all four machines on 2026-08-17:
 
 | machine | result |
 | --- | --- |
@@ -157,8 +167,9 @@ The battery also grew a `dl-file` row asserting the file exists on disk. The
 original case asserted on `DownloadProgress`, which reported 28 of 28 bytes for
 a transfer that wrote nothing, so the row passed throughout.
 
-Rows not covered by the battery (cookies, console, auth, permissions, the
-system print dialog) were last measured on 147 and have not been re-run.
+Rows not covered by the battery (console, permissions, the system print
+dialog) were last measured on 147 and have not been re-run. Auth was re-run on
+156 on Windows, Linux and the M4; see [^auth].
 
 Every "verified" here was checked by running it on that platform's hardware,
 in one battery per machine: Windows 11 (this laptop), macOS 15.7 on an Intel
@@ -185,7 +196,7 @@ and Fedora 44 on a ThinkPad (AMD Renoir/RADV, Mesa 26.1.5).
 | DevTools window | refused by design [^devtools] | refused by design [^devtools] | refused by design [^devtools] |
 | IME composition | verified | verified | verified |
 | Downloads | verified [^dl] | untested on 151 | untested on 151 |
-| Auth challenges | **never fires** [^auth] | wired | wired |
+| Auth challenges | **never fires** [^auth] | **never fires** [^auth] | **never fires** [^auth] |
 | Permission requests | verified | verified | verified |
 | Context menus | verified | verified [^macmenu] | verified |
 | DevTools protocol (CDP) | verified | verified | verified |
@@ -264,13 +275,12 @@ answer path is implemented — `NavigationEvent::AuthChallenged` plus
 `answer_auth` / `cancel_auth`, held open only when
 `CefSurfaceConfig::handle_auth_challenges` is set, and declined immediately
 otherwise so an unwired host fails requests instead of hanging them. CEF has
-simply never been seen to call it. A probe inside the handler counted **zero**
-invocations against a top-level 401 that Chromium itself then failed with
-`ERR_INVALID_AUTH_CREDENTIALS`, with and without `CEF_RUNTIME_STYLE_ALLOY`,
-while other methods on that same handler fire normally. This looks like the
-Chrome-bootstrap pattern seen elsewhere here: Chrome owns the login prompt and
-a windowless browser has none. Proxy authentication is untested — CEF reports
-`is_proxy` separately, and that path may well work. Do not rely on this row.
+simply never been seen to call it, on 147 or on 156. On 156 a
+top-level 401 and a proxy 407 both failed inside Chromium with
+`ERR_INVALID_AUTH_CREDENTIALS`, and a 401 on a fetch or an iframe left that
+request waiting, so declining does not work for those either. This looks like
+the Chrome-bootstrap pattern seen elsewhere here: Chrome owns the login prompt
+and a windowless browser has none. Do not rely on this row.
 
 [^linuxprint]: Windows' native dialog was observed on 2026-08-13, then
 hardware-verified on 2026-08-14: `WELD_PRINT=1` opened the CEF-owned dialog,

@@ -59,7 +59,19 @@ OUT="${WELD_BATTERY_OUT:-$REPO/target/battery}"
 # a broken capability rather than a short clock: at 16s this battery reported
 # IME, visibility, devtools and context as failures, and all four were fine.
 CASE_SECS="${WELD_CASE_SECS:-34}"
+# scripts/parity-skips.tsv lists every case this host is known not to support,
+# with the reason. WELD_SKIP_CASES adds to it; WELD_IGNORE_SKIP_LIST=1 runs
+# the listed cases anyway, which is how a listed limitation gets re-measured.
+SKIP_LIST="$REPO/scripts/parity-skips.tsv"
+HOST_KIND="$(uname -s)-$(uname -m)"
 SKIP_CASES="${WELD_SKIP_CASES:-}"
+if [ -z "${WELD_IGNORE_SKIP_LIST:-}" ]; then
+  SKIP_CASES="$SKIP_CASES $(awk -F'\t' -v host="$HOST_KIND" '$1 == host { print $2 }' "$SKIP_LIST" | tr -d '\r' | tr '\n' ' ')"
+fi
+skip_reason() {
+  reason="$(awk -F'\t' -v host="$HOST_KIND" -v name="$1" '$1 == host && $2 == name { print $3 }' "$SKIP_LIST" | tr -d '\r')"
+  printf '%s' "${reason:-requested through WELD_SKIP_CASES}"
+}
 
 : "${RUN_CMD:?set RUN_CMD to the demo invocation}"
 : "${CEF_PATH:?set CEF_PATH to the CEF binary distribution}"
@@ -100,7 +112,7 @@ run_case() {
   case " $SKIP_CASES " in
   *" $name "*)
     skip=$((skip + 1))
-    printf '  %-11s SKIP  documented platform limitation\n' "$name"
+    printf '  %-11s SKIP  %s\n' "$name" "$(skip_reason "$name")"
     return
     ;;
   esac
@@ -187,7 +199,7 @@ run_case() {
     refusal_line=$(grep -n 'open_devtools() failed:.*DevTools windows are disabled for windowless CEF' "$log" 2>/dev/null | tail -1 | cut -d: -f1)
     post_refusal_frame=""
     if [ -n "$refusal_line" ]; then
-      post_refusal_frame=$(tail -n "+$((refusal_line + 1))" "$log" | grep -E -m1 'imported (reusable )?frame #' 2>/dev/null)
+      post_refusal_frame=$(tail -n "+$((refusal_line + 1))" "$log" | grep -m1 -E 'imported (reusable )?frame #' 2>/dev/null)
     fi
     if [ "$code" -eq 0 ] && \
        [ -n "$post_refusal_frame" ] && \

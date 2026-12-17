@@ -177,13 +177,13 @@ mod permissions;
 #[cfg_attr(not(feature = "cef-runtime"), allow(dead_code))]
 mod popup;
 // Only the Linux producer drives this; the other two use a native dialog.
+#[cfg_attr(not(feature = "cef-runtime"), allow(dead_code))]
+mod popup_browser;
 #[cfg_attr(
     not(all(feature = "cef-runtime", target_os = "linux")),
     allow(dead_code)
 )]
 mod print;
-#[cfg_attr(not(feature = "cef-runtime"), allow(dead_code))]
-mod popup_browser;
 #[cfg_attr(not(feature = "cef-runtime"), allow(dead_code))]
 mod url_scheme;
 #[cfg_attr(not(feature = "cef-runtime"), allow(dead_code))]
@@ -234,11 +234,11 @@ pub use native_frame::{
     NativeFramePixelFormat, WgpuTextureImporter,
 };
 pub use permissions::{PermissionId, PermissionKind};
-pub use print::{PrintId, PrintLayout, PrintPaper};
 pub use popup_browser::{
     MAX_UNCLAIMED as MAX_UNCLAIMED_POPUP_BROWSERS, PopupAction, PopupBrowserId, PopupDisposition,
     PopupPolicy, PopupRequest,
 };
+pub use print::{PrintId, PrintLayout, PrintPaper};
 #[cfg(all(feature = "cef-runtime", target_os = "windows"))]
 pub use runtime::CefWindowsSandboxContext;
 pub use runtime::{CefLogSeverity, CefRuntime, CefRuntimeConfig, CefSandboxMode};

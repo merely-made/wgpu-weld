@@ -251,11 +251,8 @@ impl LinuxCefProducer {
             popups.clone(),
             created.clone(),
         );
-        let request_handler = cef_backed::WeldRequestHandler::build(
-            events.clone(),
-            auth.clone(),
-            scripts.clone(),
-        );
+        let request_handler =
+            cef_backed::WeldRequestHandler::build(events.clone(), auth.clone(), scripts.clone());
         downloads.set_dir(config.download_dir.clone());
         let download_handler =
             cef_backed::WeldDownloadHandler::build(events.clone(), downloads.clone());
@@ -468,7 +465,9 @@ impl CefSurfaceProducer for LinuxCefProducer {
 
     fn surface_mode(&self) -> CefSurfaceMode {
         #[cfg(feature = "cef-runtime")]
-        if !self.shared_texture { return CefSurfaceMode::CpuPaint; }
+        if !self.shared_texture {
+            return CefSurfaceMode::CpuPaint;
+        }
         CefSurfaceMode::AcceleratedPaint
     }
 
@@ -484,7 +483,9 @@ impl CefSurfaceProducer for LinuxCefProducer {
         &mut self,
         ctx: &HostWgpuContext,
     ) -> Result<Option<ImportedTexture>, WeldError> {
-        Ok(self.acquire_frame_with_mode(ctx)?.map(|(texture, _)| texture))
+        Ok(self
+            .acquire_frame_with_mode(ctx)?
+            .map(|(texture, _)| texture))
     }
 
     fn acquire_frame_with_mode(

@@ -240,9 +240,11 @@ mod tests {
         jar.begin(id).unwrap();
         jar.push(id, cookie("partial"));
         jar.finish(id, Some("cookie visitor interrupted"));
-        assert!(matches!(events.poll(), Some(CefSurfaceEvent::CookiesCompleted {
+        assert!(
+            matches!(events.poll(), Some(CefSurfaceEvent::CookiesCompleted {
             id: completed_id, result: Err(_),
-        }) if completed_id == id));
+        }) if completed_id == id)
+        );
 
         let next = WebRequestId::new(2);
         jar.begin(next).unwrap();
