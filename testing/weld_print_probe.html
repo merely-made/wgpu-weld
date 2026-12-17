@@ -1,0 +1,26 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>weld print probe</title>
+<style>
+  section { break-after: page; }
+  section:last-child { break-after: auto; }
+  .paper { display: none; }
+  @media print { .screen { display: none; } .paper { display: block; } }
+</style>
+<!-- Three sheets. The words say which sheet was printed and that the print
+     stylesheet applied. #auto prints from the page instead of the host;
+     #select does the same with sheet two's heading selected. -->
+<section><h1>sheet-one</h1><p class="screen">screen-only</p><p class="paper">paper-only</p></section>
+<section><h1>sheet-two</h1></section>
+<section><h1>sheet-three</h1></section>
+<script>
+  if (location.hash === "#auto" || location.hash === "#select") {
+    addEventListener("load", () => setTimeout(() => {
+      if (location.hash === "#select") {
+        getSelection().selectAllChildren(document.querySelectorAll("h1")[1]);
+      }
+      window.print();
+      document.title = "print:returned";
+    }, 2000));
+  }
+</script>

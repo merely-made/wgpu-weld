@@ -258,10 +258,10 @@ whatever CEF route can deliver the challenge, or the plan records that none can.
   reports `Partial` on macOS, with its pin test. Done when a macOS print job
   reaches a printer or a print-to-file queue with a receipt and the probe flips
   back to `Supported`.
-- **Linux print (design call).** Linux CEF has no built-in dialog; it needs an
-  embedder `CefPrintHandler` with printer UI and spooler, and Weld refuses
-  rather than shelling out to `lp`. Done when Q2 is decided; if a handler is
-  built, a print job reaches a spooler on the ThinkPad with a receipt.
+- **Linux print. Done 2026-12-16** (Q2: build). `welding` implements
+  `CefPrintHandler` (`welding/src/linux_cef/print.rs`); the host supplies the
+  dialog and the spooler through `PrintRequested`, `PrintJobReady` and
+  `PrintEnded`. The probe reports `Partial` on Linux, with its pin test.
 
 ### P11. Unimplemented host surfaces
 
@@ -326,8 +326,8 @@ transfer. The host owns the directory, page and presentation.
 
 - **Q1. Where does the MSRV lane live?** Settled 2026-12-16 by P1: in
   `scripts/ci.py`, so the fleet runs it on every commit to `main`.
-- **Q2. Linux print.** Build an embedder `CefPrintHandler` with host-supplied
-  printer UI and spooler, or stay `Unsupported` by design (current).
+- **Q2. Linux print.** Decided 2026-12-16: build an embedder
+  `CefPrintHandler` with host-supplied printer UI and spooler. See P10.
 - **Q3. Popup-browser policy shape.** Settled by D5. Deny and report (current), allow with a
   host-supplied second producer, or a callback-decided policy; the callback
   thread constraint rules out a synchronous host reply on Linux and macOS.
@@ -494,6 +494,12 @@ transfer. The host owns the directory, page and presentation.
   way on this host was not measured, so this is not established as a 156
   regression. Windows, Linux and Apple Silicon were not built or run on 156,
   so P2's hosts are now a release further behind main.
+- 2026-12-16: on CEF 156 (T-PC, Fedora), starting a `CefPrintHandler` job
+  killed the browser process with SIGTRAP in
+  `PrintBackendServiceManager::GetRemoteIdForQueryWithUiClientId`, under
+  `PrintJobWorkerOop`. The same run with
+  `disable-features=EnableOopPrintDrivers` printed. `welding` now adds that to
+  the host's own list on Linux. Retest when CEF moves.
 
 ## Progress
 
@@ -502,8 +508,8 @@ transfer. The host owns the directory, page and presentation.
   `window.ipc.postMessage`, and `WebMessage` carries the page URL as the browser
   process knows it. The `message` and `message-off` battery cases pass on
   Windows, the M4 iMac and T-PC; `message-new` (a replacement renderer) passes
-  on Windows and the M4 and waits on P5 for Linux. The Intel iMac passed the
-  library tests only: another user holds its console, so the demo cannot launch.
+  on Windows and the M4 and waits on P5 for Linux. The Intel iMac passed
+  `scripts/ci.py` only: another user holds its console, so the demo cannot run.
   Popup surfaces inherit the setting (`message-pop`).
 - 2026-12-16: P1 and P6 closed. `scripts/ci.py` passed in full on Windows, AMD
   Linux, the M4 and the Intel iMac. P2's battery ran on three of four hosts,
@@ -513,6 +519,15 @@ transfer. The host owns the directory, page and presentation.
   plan after a closure audit; both archived whole in `archive_docs/2026-11-01/`
   with corrections marked "Archive note". Draft awaiting the maintainer's review;
   nothing committed.
+- 2026-12-16: P10's Linux half landed. On T-PC with CEF 156, jobs went from
+  the demo through `lp` and a private, unprivileged `cupsd` to a socket
+  printer, and the received PDFs were read back: three Letter sheets with the
+  print stylesheet applied; A4 landscape, sheets 2 and 3 only; the selection
+  alone; and a page's own `window.print()`. Cancel, opt-in left off, a failed
+  spooler, and closing the browser with the dialog or the job unanswered all
+  exited cleanly and left no temporary file. Print to PDF still passes. No
+  physical printer was attached. The parity battery gained a Linux `print`
+  case. macOS print is unchanged.
 - 2026-12-12: P13 landed in `welding/src/downloads/cef_handler.rs` and
   `welding/src/downloads.rs`. All three producers use one callback. Queue
   tests cover interrupted-only, cancelled and successful final updates, plus

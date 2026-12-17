@@ -14,6 +14,7 @@ use crate::{
     error::WeldError,
     native_frame::{HostWgpuContext, ImportedTexture},
     permissions::{PermissionId, PermissionKind},
+    print::{PrintId, PrintLayout},
 };
 
 /// Opaque identity for one Chromium PNG snapshot request.
@@ -214,7 +215,8 @@ pub struct CefSurfaceCapabilities {
     pub url_schemes: BrowserFeatureStatus,
     pub context_menus: BrowserFeatureStatus,
     pub console_messages: BrowserFeatureStatus,
-    /// Native system-print dialog (`CefBrowserHost::Print`).
+    /// System printing (`CefBrowserHost::Print`): a native dialog on Windows
+    /// and macOS, a host-owned dialog and spooler on Linux.
     pub printer: BrowserFeatureStatus,
     /// Host-to-page and page-to-host drag/drop forwarding.
     pub drag_drop: BrowserFeatureStatus,
@@ -358,9 +360,9 @@ impl CefSurfaceCapabilities {
             console_messages: BrowserFeatureStatus::Supported,
             // Windows and macOS have a Chromium-owned native print dialog.
             // Only Windows has been seen to deliver a job to a printer.
-            // Linux CEF instead requires the embedder to implement a complete
-            // CefPrintHandler, including a system printer UI and spooler.
-            // welding does not silently substitute `lp` or choose a printer.
+            // Linux CEF has none. welding implements CefPrintHandler there and
+            // produces the print-ready PDF, but the dialog and the spooler are
+            // the host's, so a host that ignores the events prints nothing.
             #[cfg(not(any(target_os = "linux", target_os = "macos")))]
             printer: BrowserFeatureStatus::Supported,
             #[cfg(target_os = "macos")]
@@ -368,8 +370,9 @@ impl CefSurfaceCapabilities {
                 "the native print dialog is wired; no macOS print job has been verified",
             ),
             #[cfg(target_os = "linux")]
-            printer: BrowserFeatureStatus::Unsupported(
-                "Linux CEF requires an embedder-owned print handler and printer UI",
+            printer: BrowserFeatureStatus::Partial(
+                "no native dialog or spooler: set CefSurfaceConfig::handle_print_requests, \
+                 answer PrintRequested, and spool the PDF from PrintJobReady",
             ),
             // The destination path maps DragEnter/Over/Leave/Drop directly to
             // CEF. A page-originated drag is handed to the host as an event so
@@ -482,7 +485,7 @@ mod capability_tests {
         #[cfg(target_os = "macos")]
         assert!(matches!(caps.printer, BrowserFeatureStatus::Partial(_)));
         #[cfg(target_os = "linux")]
-        assert!(matches!(caps.printer, BrowserFeatureStatus::Unsupported(_)));
+        assert!(matches!(caps.printer, BrowserFeatureStatus::Partial(_)));
         assert_eq!(caps.drag_drop, BrowserFeatureStatus::Supported);
         assert_eq!(caps.touch, BrowserFeatureStatus::Supported);
         assert_eq!(caps.png_snapshot, BrowserFeatureStatus::Supported);
@@ -686,6 +689,14 @@ pub struct CefSurfaceConfig {
     /// reports the challenge and immediately declines it, which the page sees
     /// as an ordinary authentication failure.
     pub handle_auth_challenges: bool,
+    /// Whether the host supplies the print dialog and spooler on Linux, where
+    /// CEF has neither.
+    ///
+    /// Off by default: an unanswered request leaves a page blocked inside
+    /// `window.print()`. Left off, `welding` reports the request and cancels
+    /// it, and [`CefSurfaceProducer::print`] returns an error. Ignored on
+    /// Windows and macOS, which show a native dialog.
+    pub handle_print_requests: bool,
     /// Where downloads are written. `None`, the default, refuses them.
     ///
     /// This is policy rather than a per-download question because CEF asks
@@ -729,6 +740,7 @@ impl Default for CefSurfaceConfig {
             page_messages: false,
             handle_permission_requests: false,
             handle_auth_challenges: false,
+            handle_print_requests: false,
             download_dir: None,
             popup_policy: crate::PopupPolicy::default(),
             url_scheme_routes: Vec::new(),
@@ -1080,18 +1092,48 @@ pub trait CefSurfaceProducer {
         ))
     }
 
-    /// Open Chromium's native print dialog for the current page.
+    /// Print the current page through the system.
     ///
     /// This is deliberately separate from [`Self::print_to_pdf`]: PDF export
     /// is a file-producing, callback-backed operation; printing hands the
     /// final printer choice and cancellation to the platform dialog. `Ok(())`
     /// therefore means CEF accepted the request, not that the user printed.
-    /// Linux deliberately returns [`WeldError::PlatformUnsupported`]: CEF
-    /// delegates its full print UI and spooler to an embedder-owned handler
-    /// there, and welding has no neutral system-printer abstraction yet.
+    ///
+    /// Windows and macOS open Chromium's native dialog. CEF has none on Linux,
+    /// so the host supplies it and the spooler: set
+    /// [`CefSurfaceConfig::handle_print_requests`] and answer
+    /// [`NavigationEvent::PrintRequested`]. Without that, this returns
+    /// [`WeldError::PlatformUnsupported`] there.
     fn print(&mut self) -> Result<(), WeldError> {
         Err(WeldError::PlatformUnsupported(
             "printing is not wired for this producer",
+        ))
+    }
+
+    /// Answer [`NavigationEvent::PrintRequested`] with the layout to render.
+    /// [`NavigationEvent::PrintJobReady`] follows with the PDF to spool.
+    ///
+    /// An invalid layout is refused and leaves the request open, so the host
+    /// can correct it and answer again.
+    fn continue_print(&mut self, _id: PrintId, _layout: &PrintLayout) -> Result<(), WeldError> {
+        Err(WeldError::PlatformUnsupported(
+            "host-owned printing is not wired for this producer",
+        ))
+    }
+
+    /// Abandon a print that is waiting on the host, at the dialog or with its
+    /// job ready.
+    fn cancel_print(&mut self, _id: PrintId) -> Result<(), WeldError> {
+        Err(WeldError::PlatformUnsupported(
+            "host-owned printing is not wired for this producer",
+        ))
+    }
+
+    /// Release the PDF from [`NavigationEvent::PrintJobReady`] once the
+    /// spooler has its own copy. CEF deletes the file.
+    fn finish_print(&mut self, _id: PrintId) -> Result<(), WeldError> {
+        Err(WeldError::PlatformUnsupported(
+            "host-owned printing is not wired for this producer",
         ))
     }
 
@@ -1571,6 +1613,32 @@ pub enum NavigationEvent {
     NewWindowRequested {
         url: String,
         user_gesture: bool,
+    },
+    /// A print needs its dialog (Linux only), from [`CefSurfaceProducer::print`]
+    /// or the page's own `window.print()`.
+    ///
+    /// Answer with [`CefSurfaceProducer::continue_print`] or
+    /// [`CefSurfaceProducer::cancel_print`], quoting `id`. If
+    /// `CefSurfaceConfig::handle_print_requests` is off, or another print is
+    /// still open, `welding` has already cancelled it and the id is spent.
+    PrintRequested {
+        id: PrintId,
+        /// Whether `PrintLayout::selection_only` has something to print.
+        has_selection: bool,
+    },
+    /// The pages are rendered and ready to spool. `pdf` is CEF's temporary
+    /// file: spool or copy it, then call [`CefSurfaceProducer::finish_print`],
+    /// which deletes it.
+    PrintJobReady {
+        id: PrintId,
+        title: String,
+        pdf: std::path::PathBuf,
+    },
+    /// The print is over and its id is spent, whether it was spooled,
+    /// cancelled, or failed to render. It does not mean paper came out: only
+    /// the host's spooler knows that.
+    PrintEnded {
+        id: PrintId,
     },
     /// A page opened a window under
     /// [`PopupAction::OpenSurface`](crate::PopupAction::OpenSurface). Collect

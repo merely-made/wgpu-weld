@@ -206,7 +206,7 @@ and Fedora 44 on a ThinkPad (AMD Renoir/RADV, Mesa 26.1.5).
 | History state (`can_go_back`) | verified | verified | verified |
 | Print to PDF | verified | verified | verified |
 | User agent override | verified | verified | verified |
-| System printer dialog | verified | wired | unavailable [^linuxprint] |
+| System printing | verified | wired | verified, dialog and spooler are yours [^linuxprint] |
 | Host/page drag-drop | verified | verified | verified |
 | Direct touch | verified | verified | verified |
 | PNG snapshot | verified | verified | verified |
@@ -288,10 +288,14 @@ hardware-verified on 2026-08-14: `WELD_PRINT=1` opened the CEF-owned dialog,
 the ready `Brother HL-3170CDW series Printer` queue was selected, and one W8
 probe page was submitted. Windows retained job 2 as `Complete`, with one of one
 pages printed (20,739 bytes); PrintService event 307 confirms physical output.
-Linux CEF provides no native printer dialog. It requires an
-embedder-owned `CefPrintHandler` to supply both the dialog and spooler, so
-`print()` returns an explained unsupported error there. `welding` does not
-silently select a default printer or invoke `lp`.
+Linux CEF provides no native printer dialog, so `welding` implements
+`CefPrintHandler` and hands the dialog and the spooler to the host; see
+"Printing on Linux" below. It never selects a printer or invokes `lp`. Without
+`CefSurfaceConfig::handle_print_requests`, `print()` returns an explained
+unsupported error and a page's `window.print()` is cancelled. Measured
+2026-12-16 on Fedora with CEF 156: jobs went through a private CUPS queue to a
+socket printer with the requested pages, paper, orientation and selection. No
+physical printer was attached.
 
 [^dl]: CEF silently discards a download whose destination has forward
 slashes: every byte arrives, `is_complete` stays false, `full_path` stays
@@ -364,7 +368,9 @@ export WELD_PAGE_MESSAGES=1         # window.ipc, with testing/weld_message_prob
 export WELD_SNAPSHOT=/tmp/page.png # private CDP screenshot helper
 export WELD_CACHE_ROOT=/tmp/weld-cache
 export WELD_PROFILE=/tmp/weld-cache/person-a
-export WELD_PRINT=1                 # opens the native dialog where supported
+export WELD_PRINT=1                 # native dialog; on Linux, see the next two
+export WELD_PRINT_SPOOL="lp -d queue" # Linux: gets the PDF path appended
+export WELD_PRINT_LAYOUT="a4 landscape pages=2-3" # Linux: stands in for a dialog
 export WELD_TIMEOUT_SECS=45          # gracefully end a scripted battery
 export WELD_SWITCHES=disable-popup-blocking,lang=en-GB
 export WELD_SKIP_CASES="popup"       # explicit documented platform skips
@@ -432,6 +438,31 @@ let sandbox = CefSandboxMode::default();
 let mut runtime = CefRuntimeConfig::new(&cef_path, sandbox);
 runtime.user_agent_product = Some("MyApp/1.0".into());  // or user_agent for all of it
 ```
+
+### Printing on Linux
+
+CEF has no print dialog on Linux. Opt in, show your own, and spool the PDF:
+
+```rust,ignore
+let config = CefSurfaceConfig { handle_print_requests: true, ..Default::default() };
+
+// From producer.print(), or the page calling window.print().
+NavigationEvent::PrintRequested { id, has_selection } => {
+    // Answer now or later; the page waits. cancel_print(id) abandons it.
+    let layout = PrintLayout { paper: PrintPaper::A4, ..Default::default() };
+    producer.continue_print(id, &layout)?;
+}
+NavigationEvent::PrintJobReady { id, title, pdf } => {
+    // Printer, copies, duplex and colour are your spooler's options.
+    Command::new("lp").args(["-d", &printer, "-t", &title]).arg(&pdf).status()?;
+    producer.finish_print(id)?; // CEF deletes the file
+}
+NavigationEvent::PrintEnded { id } => {} // spooled, cancelled or failed
+```
+
+`welding` adds `EnableOopPrintDrivers` to Chromium's `disable-features` on
+Linux, keeping any you set. CEF 156 enables it but aborts the browser process
+when a print handler's job starts with it on.
 
 For the remaining W8 operations:
 

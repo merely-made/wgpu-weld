@@ -85,6 +85,7 @@ mod blit;
 #[path = "../../demo-shared/host_surfaces.rs"]
 mod host_surfaces;
 mod keys;
+mod print;
 mod probe;
 mod scripted;
 
@@ -318,6 +319,8 @@ impl ApplicationHandler for DemoApp {
                     // WELD_PERMISSIONS=grant|deny answers permission requests;
                     // unset denies them, which is the default.
                     handle_permission_requests: std::env::var("WELD_PERMISSIONS").is_ok(),
+                    // WELD_PRINT_SPOOL is the spooler; see print.rs.
+                    handle_print_requests: print::enabled(),
                     popup_policy: host_surfaces::popup_policy(),
                     url_scheme_routes: host_surfaces::routes(),
                     ..Default::default()
@@ -683,6 +686,7 @@ impl ApplicationHandler for DemoApp {
                             scripted::answer_auth_if_challenged(&mut s.producer, &event);
                             scripted::answer_permission_if_asked(&mut s.producer, &event);
                             scripted::finish_page_drag_if_started(&mut s.producer, &event);
+                            print::answer(&mut s.producer, &event);
                         },
                         welding::CefSurfaceEvent::WebMessage { message, url } => {
                             eprintln!("weld demo: web message from {url}: {message:.80?}");

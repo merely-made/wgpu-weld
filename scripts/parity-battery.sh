@@ -344,6 +344,12 @@ run_case message-new 'recovering from' \
   WELD_CRASH_AFTER_SECS=4 WELD_RECOVER=1
 run_case visibility 'set_visible' \
   WELD_URL="$PROBES/weld_anim_probe.html" WELD_HIDE_CYCLE=1
+# Only Linux puts the dialog and spooler in the host's hands. `true` stands in
+# for `lp`, so the battery never prints: the receipt is a job reaching it.
+if [ "$(uname -s)" = "Linux" ]; then
+  run_case print 'print #1 spooled "weld print probe"' \
+    WELD_URL="$PROBES/weld_print_probe.html" WELD_PRINT=1 WELD_PRINT_SPOOL=true
+fi
 run_case devtools 'open_devtools' \
   WELD_URL="$PROBES/weld_anim_probe.html" WELD_DEVTOOLS=1
 # The page checks the route from inside: origin, headers, a deferred answer, a

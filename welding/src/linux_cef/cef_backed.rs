@@ -217,6 +217,7 @@ cef::wrap_client! {
         permission_handler: cef::PermissionHandler,
         context_menu_handler: cef::ContextMenuHandler,
         find_handler: cef::FindHandler,
+        print_handler: cef::PrintHandler,
         scripts: Arc<crate::app::PendingScripts>,
         events: Arc<WebEventQueue>,
         page_messages: bool,
@@ -253,6 +254,10 @@ cef::wrap_client! {
 
         fn find_handler(&self) -> Option<cef::FindHandler> {
             crate::callback_boundary(|| Some(self.find_handler.clone()))
+        }
+
+        fn print_handler(&self) -> Option<cef::PrintHandler> {
+            crate::callback_boundary(|| Some(self.print_handler.clone()))
         }
 
         fn display_handler(&self) -> Option<cef::DisplayHandler> {
@@ -309,6 +314,7 @@ impl WeldClient {
         permission_handler: cef::PermissionHandler,
         context_menu_handler: cef::ContextMenuHandler,
         find_handler: cef::FindHandler,
+        print_handler: cef::PrintHandler,
         scripts: Arc<crate::app::PendingScripts>,
         events: Arc<WebEventQueue>,
         page_messages: bool,
@@ -323,6 +329,7 @@ impl WeldClient {
             permission_handler,
             context_menu_handler,
             find_handler,
+            print_handler,
             scripts,
             events,
             page_messages,
@@ -334,8 +341,10 @@ impl WeldClient {
 
 cef::wrap_life_span_handler! {
     pub(super) struct WeldLifeSpanHandler {
+        events: Arc<WebEventQueue>,
         scripts: Arc<crate::app::PendingScripts>,
         cookies: Arc<crate::cookies::CookieJar>,
+        prints: Arc<super::print::LinuxPrints>,
         popups: Arc<crate::popup_browser::PopupBrowsers<super::LinuxCefProducer>>,
         created: Arc<crate::popup_browser::CreatedHook>,
     }
@@ -388,6 +397,7 @@ cef::wrap_life_span_handler! {
                 log::debug!("CEF on_before_close");
                 self.scripts.fail_all("browser closed");
                 self.cookies.fail_active("browser closed");
+                super::print::end(&self.prints, &self.events);
                 self.popups.close_unclaimed();
 
             })
@@ -397,12 +407,14 @@ cef::wrap_life_span_handler! {
 
 impl WeldLifeSpanHandler {
     pub fn build(
+        events: Arc<WebEventQueue>,
         scripts: Arc<crate::app::PendingScripts>,
         cookies: Arc<crate::cookies::CookieJar>,
+        prints: Arc<super::print::LinuxPrints>,
         popups: Arc<crate::popup_browser::PopupBrowsers<super::LinuxCefProducer>>,
         created: Arc<crate::popup_browser::CreatedHook>,
     ) -> cef::LifeSpanHandler {
-        Self::new(scripts, cookies, popups, created)
+        Self::new(events, scripts, cookies, prints, popups, created)
     }
 }
 

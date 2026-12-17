@@ -257,7 +257,7 @@ mod cef_backed {
 
             fn on_before_command_line_processing(
                 &self,
-                _process_type: Option<&cef::CefString>,
+                process_type: Option<&cef::CefString>,
                 command_line: Option<&mut cef::CommandLine>,
             ) {
                 crate::callback_boundary(|| {
@@ -274,6 +274,15 @@ mod cef_backed {
                             }
                             None => cmd.append_switch(Some(&name)),
                         }
+                    }
+                    // Subprocesses are told their features by the browser.
+                    let browser = process_type.is_none_or(|t| t.to_string().is_empty());
+                    if cfg!(target_os = "linux") && browser {
+                        let name: cef::CefString = "disable-features".into();
+                        let features = cef::CefString::from(&cmd.switch_value(Some(&name)));
+                        let features = crate::print::without_print_service(&features.to_string());
+                        let features: cef::CefString = features.as_str().into();
+                        cmd.append_switch_with_value(Some(&name), Some(&features));
                     }
                 })
             }

@@ -220,8 +220,8 @@ platform runs. `GetAuthCredentials` is wired and
 answerable but CEF, through 156, has never been observed to call it. W8's code is complete:
 host/page drag-drop, direct touch, correlated PNG snapshots, and one CEF
 `RequestContext` per producer are verified on all three. System printing reaches CEF's native
-dialog on Windows, is wired but unverified on macOS (reported as partial), and explicitly reports unavailable on
-Linux, where CEF requires an embedder-owned printer UI and spooler. W9, the
+dialog on Windows and is wired but unverified on macOS (reported as partial). On Linux, where CEF has
+no dialog, the host supplies it and the spooler, and Weld delivers a print-ready PDF. W9, the
 Chrome DevTools Protocol, is done and verified on all three: its unwrapped JSON wire format lets
 an existing CDP client drive an off-screen browser.
 
