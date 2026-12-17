@@ -101,7 +101,7 @@ with [receipts](https://github.com/merely-made/wgpu-weld/tree/4b5030ce648bab049c
 hardware receipts below retain their original scope. The native
 DevTools-window refusal and sandbox policy remain unchanged.
 
-All three native wrappers delegate to registry `grafting` 0.6.2. Welding
+All three native wrappers delegate to registry `grafting` 0.7. Welding
 keeps CEF's callback
 lifetime, copy/retain, modifier fallback, and synchronization policy; Graft
 owns D3D12, Metal, and Vulkan resource registration with wgpu through owned,

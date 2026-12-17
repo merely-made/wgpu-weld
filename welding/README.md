@@ -85,7 +85,7 @@ desktop platform. Linux had only
 ever worked on Intel/Mesa; AMD/RADV was refused with a typed error until
 0.12.0, for reasons the `[^linux]` note below explains.
 
-Welding uses registry `grafting` 0.6.2 and delegates every native wgpu wrapper
+Welding uses registry `grafting` 0.7 and delegates every native wgpu wrapper
 to its owned, value-consuming import API. CEF-specific callback
 ownership, the Windows copy, IOSurface construction, and Linux modifier policy
 remain here. DX12 converts Weld's owned handle into `OwnedHandle` once, Metal
