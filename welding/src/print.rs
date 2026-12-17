@@ -102,8 +102,8 @@ impl PrintLayout {
         }
         let units = |mm: f64| {
             let value = (mm / MM_PER_INCH * f64::from(self.dpi)).round();
-            // NaN fails both comparisons. The bound keeps the cast exact.
-            (value >= 0.0 && value <= 1_000_000.0).then_some(value as i32)
+            // NaN is in no range. The bound keeps the cast exact.
+            (0.0..=1_000_000.0).contains(&value).then_some(value as i32)
         };
         let (Some(width), Some(height), Some(edge)) = (
             units(self.paper.width_mm),
