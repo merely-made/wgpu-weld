@@ -1,14 +1,3 @@
-// Copyright 2026 Mark Alan Boykin
-// This Source Code Form is subject to the terms of the Mozilla Public
-// License, v. 2.0. If a copy of the MPL was not distributed with this
-// file, You can obtain one at https://mozilla.org/MPL/2.0/.
-// SPDX-License-Identifier: MPL-2.0
-
-//! Windows: callback-time D3D11 copy of CEF's pooled shared texture, then
-//! the D3D12 open-shared import (delegated to `grafting`).
-//!
-//! Split out of `native_frame/mod.rs`.
-
 use super::*;
 
 #[path = "dx12_pool.rs"]
@@ -17,8 +6,6 @@ pub(crate) use dx12_pool::FramePoolLease;
 pub use dx12_pool::ReusableImportedTexture;
 use dx12_pool::{DestinationSlot, SharedReleaseFence};
 
-/// Copies callback-scoped CEF D3D11 textures into weld-owned shared textures
-/// before opening them on the host's D3D12 device.
 pub struct D3d11CallbackFrameCopier {
     pub(super) device: windows::Win32::Graphics::Direct3D11::ID3D11Device,
     pub(super) device1: windows::Win32::Graphics::Direct3D11::ID3D11Device1,
@@ -67,8 +54,6 @@ impl D3d11CallbackFrameCopier {
             });
         }
 
-        // SAFETY: the HAL device is only borrowed to read its adapter LUID; the DXGI factory
-        // and adapter calls take no pointers beyond that value.
         let adapter = unsafe {
             let hal_device = ctx.device.as_hal::<wgpu::wgc::api::Dx12>().ok_or(
                 ImportError::BackendMismatch {
@@ -88,8 +73,6 @@ impl D3d11CallbackFrameCopier {
         let mut context: Option<ID3D11DeviceContext> = None;
         let mut feature_level = D3D_FEATURE_LEVEL::default();
         let feature_levels = [D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0];
-        // SAFETY: `adapter` is a live DXGI adapter, the feature-level slice outlives the
-        // call, and each out-parameter points at a local `Option`.
         unsafe {
             D3D11CreateDevice(
                 Some(&adapter),
@@ -115,8 +98,6 @@ impl D3d11CallbackFrameCopier {
             .cast::<ID3D11Device5>()
             .map_err(|err| ImportError::Hal(format!("ID3D11Device5 cast failed: {err}")))?;
         let mut completion_query = None;
-        // SAFETY: `device` is live; the query description and out slot are locals that
-        // outlive the call.
         unsafe {
             device
                 .CreateQuery(
@@ -136,8 +117,6 @@ impl D3d11CallbackFrameCopier {
             usage: wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        // SAFETY: the HAL device and queue are only borrowed to clone their COM references,
-        // which keep them alive independently of wgpu.
         let (native_device, native_queue) = unsafe {
             let device = ctx.device.as_hal::<wgpu::wgc::api::Dx12>().ok_or(
                 ImportError::BackendMismatch {
@@ -155,11 +134,8 @@ impl D3d11CallbackFrameCopier {
             (device.raw_device().clone(), queue.as_raw().clone())
         };
         let fence: ID3D12Fence =
-            // SAFETY: `native_device` is a live ID3D12Device; CreateFence takes no pointers.
             unsafe { native_device.CreateFence(0, D3D12_FENCE_FLAG_SHARED) }
                 .map_err(|err| ImportError::Hal(format!("D3D12 CreateFence failed: {err}")))?;
-        // SAFETY: `fence` is a live fence created with D3D12_FENCE_FLAG_SHARED; default
-        // security and a null name are permitted.
         let shared_handle = unsafe {
             native_device.CreateSharedHandle(
                 &fence,
@@ -171,11 +147,8 @@ impl D3d11CallbackFrameCopier {
         .map_err(|err| ImportError::Hal(format!("D3D12 CreateSharedHandle failed: {err}")))?;
         use std::os::windows::io::{AsRawHandle, FromRawHandle};
         let shared_handle =
-            // SAFETY: CreateSharedHandle returned a fresh handle that only this binding owns.
             unsafe { std::os::windows::io::OwnedHandle::from_raw_handle(shared_handle.0) };
         let mut d3d11_fence: Option<ID3D11Fence> = None;
-        // SAFETY: `shared_handle` stays owned and open for this call and `d3d11_fence` is a
-        // local out slot.
         unsafe {
             device5
                 .OpenSharedFence::<ID3D11Fence>(
@@ -233,8 +206,6 @@ impl D3d11CallbackFrameCopier {
         format: wgpu::TextureFormat,
         generation: u64,
     ) -> Result<Dx12SharedTexture, ImportError> {
-        // The event query and immediate context are reused, but their command
-        // stream must remain serialized through source-copy completion.
         let _copy_guard = crate::callback_lock(&self.copy_gate);
         use std::os::windows::io::FromRawHandle;
         use windows::{
@@ -252,15 +223,12 @@ impl D3d11CallbackFrameCopier {
             core::{Interface, PCWSTR},
         };
 
-        // SAFETY: `source_handle` is a shared NT handle that the caller keeps open for this
-        // call, and `device1` is a live ID3D11Device1.
         let source = unsafe {
             self.device1
                 .OpenSharedResource1::<ID3D11Texture2D>(source_handle)
         }
         .map_err(|err| ImportError::D3d11OpenShared(err.to_string()))?;
         let mut desc = Default::default();
-        // SAFETY: `source` is a live texture and `desc` a valid out-parameter.
         unsafe { source.GetDesc(&mut desc) };
         desc.Usage = D3D11_USAGE_DEFAULT;
         desc.BindFlags = (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32;
@@ -269,8 +237,6 @@ impl D3d11CallbackFrameCopier {
             | D3D11_RESOURCE_MISC_SHARED_NTHANDLE.0) as u32;
 
         let mut target = None;
-        // SAFETY: `desc` is copied from the source with shared NT-handle flags, no initial
-        // data is passed, and `target` is a valid out slot.
         unsafe { self.device.CreateTexture2D(&desc, None, Some(&mut target)) }
             .map_err(|err| ImportError::Hal(format!("D3D11 CreateTexture2D failed: {err}")))?;
         let target =
@@ -278,18 +244,13 @@ impl D3d11CallbackFrameCopier {
         let target_mutex = target
             .cast::<IDXGIKeyedMutex>()
             .map_err(|err| ImportError::Hal(format!("IDXGIKeyedMutex cast failed: {err}")))?;
-        // SAFETY: the target was created with SHARED_KEYEDMUTEX and key 0 is the producer's
-        // key; the timeout bounds the wait.
         unsafe { target_mutex.AcquireSync(0, 500) }.map_err(|err| {
             ImportError::Hal(format!("IDXGIKeyedMutex AcquireSync failed: {err}"))
         })?;
-        // SAFETY: `target` was created from `source`'s description, so the copy matches; the
-        // keyed mutex is held and `copy_gate` serializes the immediate context.
         unsafe {
             self.context.CopyResource(&target, &source);
         }
         let copy_result = self.flush_and_wait_for_gpu();
-        // SAFETY: releases the key 0 acquired above on the same keyed mutex.
         let release_result = unsafe { target_mutex.ReleaseSync(0) }
             .map_err(|err| ImportError::Hal(format!("IDXGIKeyedMutex ReleaseSync failed: {err}")));
         copy_result?;
@@ -298,22 +259,17 @@ impl D3d11CallbackFrameCopier {
         let dxgi_resource = target
             .cast::<IDXGIResource1>()
             .map_err(|err| ImportError::Hal(format!("IDXGIResource1 cast failed: {err}")))?;
-        // SAFETY: the resource was created with SHARED_NTHANDLE; default security and a
-        // null name are permitted.
         let target_handle = unsafe {
             dxgi_resource
                 .CreateSharedHandle(None, GENERIC_ALL.0, PCWSTR::null())
                 .map_err(|err| ImportError::Hal(format!("DXGI CreateSharedHandle failed: {err}")))?
         };
         let target_handle =
-            // SAFETY: CreateSharedHandle returned a fresh handle that only this binding owns.
             unsafe { std::os::windows::io::OwnedHandle::from_raw_handle(target_handle.0) };
         Dx12SharedTexture::from_owned_handle(target_handle, size, format, generation)
     }
 
     fn flush_and_wait_for_gpu(&self) -> Result<(), ImportError> {
-        // SAFETY: the context and query are live and owned by `self`; callers hold
-        // `copy_gate`, which serializes the immediate context.
         unsafe {
             self.context.End(&self.completion_query);
             self.context.Flush();
@@ -323,7 +279,6 @@ impl D3d11CallbackFrameCopier {
         let mut retry_delay = std::time::Duration::from_millis(1);
         loop {
             let mut data: u32 = 0;
-            // SAFETY: `data` is a live local `u32` and the size passed matches it exactly.
             let result = unsafe {
                 self.context.GetData(
                     &self.completion_query,
@@ -332,21 +287,15 @@ impl D3d11CallbackFrameCopier {
                     0,
                 )
             };
-            // GetData maps S_FALSE to Ok because it is a non-failing HRESULT;
-            // only the event query's nonzero BOOL proves completion.
             if result.is_ok() && data != 0 {
                 return Ok(());
             }
             if let Err(error) = result {
-                // SAFETY: `device` is a live ID3D11Device; the call takes no pointers.
                 if let Err(removed) = unsafe { self.device.GetDeviceRemovedReason() } {
                     return Err(ImportError::DeviceLost(format!(
                         "query failed ({error}); removal reason: {removed}"
                     )));
                 }
-                // Returning from OnAcceleratedPaint would let CEF recycle the
-                // source while an unconfirmed copy may still read it. Keep the
-                // callback and source lease alive until the event is signaled.
                 if !reported_error {
                     log::error!("D3D11 GPU copy completion query failed: {error}");
                     reported_error = true;
@@ -361,13 +310,6 @@ impl D3d11CallbackFrameCopier {
 }
 
 impl WgpuTextureImporter {
-    /// Copy a callback-scoped Windows CEF frame into an application-owned
-    /// texture before returning the CEF surface to its pool.
-    ///
-    /// CEF permits opening the shared handle inside `OnAcceleratedPaint`, but
-    /// the opened resource must not escape that callback. Copying through D3D11
-    /// matches CEF's native Windows sharing path and keeps the pooled source
-    /// inside the callback.
     pub fn copy_dx12_callback_frame_to_owned(
         frame: Dx12SharedTexture,
         copier: &D3d11CallbackFrameCopier,
@@ -375,9 +317,6 @@ impl WgpuTextureImporter {
         copier.copy_to_owned_shared_frame(frame)
     }
 
-    /// Import a callback-owned CEF frame and perform the cache-visible read
-    /// that the D3D11-to-D3D12 handoff requires. Consumes the frame by moving
-    /// its Win32 handle into Graft's owned shared-resource wrapper.
     pub fn import_owned_dx12_callback_frame(
         frame: Dx12SharedTexture,
         ctx: &HostWgpuContext,
@@ -392,7 +331,6 @@ impl WgpuTextureImporter {
         Self::flush_import_cache(imported, ctx, &cache_flush_buffer)
     }
 
-    /// Same import path using a caller-owned reusable 256-byte scratch buffer.
     pub fn import_owned_dx12_callback_frame_with_scratch(
         frame: Dx12SharedTexture,
         ctx: &HostWgpuContext,
@@ -402,7 +340,6 @@ impl WgpuTextureImporter {
         Self::flush_import_cache(imported, ctx, cache_flush_buffer)
     }
 
-    /// Import one pooled destination and retain its producer slot lease.
     pub fn import_reusable_dx12_callback_frame(
         frame: Dx12SharedTexture,
         ctx: &HostWgpuContext,
@@ -506,10 +443,6 @@ impl WgpuTextureImporter {
         Ok(imported)
     }
 
-    /// Compatibility path for hosts that want Weld to both copy and import.
-    /// New neutral surface-engine hosts call
-    /// [`copy_dx12_callback_frame_to_owned`](Self::copy_dx12_callback_frame_to_owned)
-    /// in the callback, then import the transferred handle themselves.
     pub fn copy_dx12_callback_frame(
         frame: Dx12SharedTexture,
         ctx: &HostWgpuContext,
@@ -520,8 +453,6 @@ impl WgpuTextureImporter {
     }
 }
 
-/// The Windows half of [`WgpuTextureImporter::import`] for
-/// [`NativeFrame::Dx12SharedTexture`] frames.
 pub(super) fn import_dx12(
     frame: Dx12SharedTexture,
     ctx: &HostWgpuContext,
@@ -539,10 +470,6 @@ pub(super) fn import_dx12(
         });
     }
 
-    // Delegate the generic OpenSharedHandle -> wgpu import to grafting (the
-    // shared interop core). welding's CEF-specific callback copy + cache-flush
-    // stay in `copy_dx12_callback_frame`, which calls this on the copied,
-    // owned shared handle.
     let frame_format = frame.format();
     let frame_generation = frame.generation();
     let owned_handle = frame.into_owned_handle()?;
@@ -553,12 +480,9 @@ pub(super) fn import_dx12(
             size: frame_size,
             format: frame_format,
             generation: frame_generation,
-            // The frame has already passed through the D3D11 keyed mutex and
-            // GPU copy wait before it reaches this import boundary.
             producer_sync: grafting::SyncMechanism::None,
         },
         g_resource,
-        // No external DX12 fence is currently exposed by the CEF copy path.
         0,
     );
     let texture = grafting::import_dx12_shared_texture(g_frame, &g_host)

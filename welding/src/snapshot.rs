@@ -1,18 +1,3 @@
-// Copyright 2026 Mark Alan Boykin
-// This Source Code Form is subject to the terms of the Mozilla Public
-// License, v. 2.0. If a copy of the MPL was not distributed with this
-// file, You can obtain one at https://mozilla.org/MPL/2.0/.
-// SPDX-License-Identifier: MPL-2.0
-
-//! One-shot PNG captures over CEF's typed DevTools callback.
-//!
-//! CEF has no direct windowless-browser screenshot API. `Page.captureScreenshot`
-//! is Chromium's supported compositor capture path, and
-//! `ExecuteDevToolsMethod` gives it a message id whose answer arrives through
-//! `on_dev_tools_method_result`. Keeping that private avoids making a host turn
-//! a thumbnail into an ad-hoc CDP client, while keeping the public CDP channel
-//! free of welding's own control messages.
-
 use std::{
     collections::{HashSet, VecDeque},
     sync::Mutex,
@@ -70,8 +55,6 @@ impl SnapshotChannel {
             decode_png(result)
         };
 
-        // Admission accounts for both pending requests and completed results,
-        // so every completion here has a retained slot until a host polls it.
         inner.results.push_back(SnapshotPngCompletion {
             id,
             result: decoded,

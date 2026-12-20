@@ -1,22 +1,3 @@
-// Copyright 2026 Mark Alan Boykin
-// This Source Code Form is subject to the terms of the Mozilla Public
-// License, v. 2.0. If a copy of the MPL was not distributed with this
-// file, You can obtain one at https://mozilla.org/MPL/2.0/.
-// SPDX-License-Identifier: MPL-2.0
-
-//! Windows demo: CEF accelerated OSR → wgpu surface via `welding`.
-//!
-//! # Running
-//!
-//! ```text
-//! set CEF_PATH=C:\path\to\cef_binary_156.x_windows64
-//! cargo run -p demo-weld-win
-//! ```
-//!
-//! `WELD_PIXEL_FIXTURE=1 WELD_EXIT_AFTER_FRAMES=2` loads an embedded
-//! dodger-blue page, checks a centered 64x64 pixel sample, and exits with a
-//! failing status if the DX12 shared texture carries the wrong bytes.
-
 use std::{
     sync::Arc,
     time::{Duration, Instant},
@@ -47,8 +28,6 @@ const PIXEL_FIXTURE_URL: &str = concat!(
 );
 const PIXEL_TOLERANCE: u8 = 8;
 
-// ── App state ─────────────────────────────────────────────────────────────────
-
 struct DemoApp {
     cef_runtime: Option<CefRuntime>,
     state: Option<DemoState>,
@@ -65,7 +44,6 @@ struct DemoState {
     surface_config: wgpu::SurfaceConfiguration,
     host_ctx: HostWgpuContext,
     producer: WindowsCefProducer,
-    /// Where a crashed renderer is sent back to; see the recovery path below.
     recover_url: String,
     frames_imported: u32,
     _cef_runtime: CefRuntime,
@@ -79,8 +57,6 @@ struct DemoState {
     reuse_resize_requested: bool,
     reuse_resize_seen: Option<PhysicalSize<u32>>,
     reuse_fixture_released: bool,
-    /// Cached popup widget surface, held across frames because CEF only
-    /// repaints it on change and dropped when `popup_rect` goes to `None`.
     popup: Option<PopupSurface>,
     popup_surfaces: host_surfaces::PopupSurfaces<WindowsCefProducer>,
     frames_drawn: u32,
@@ -91,8 +67,6 @@ struct DemoState {
     scripted: scripted::ScriptedInput,
     cursor: (f32, f32),
     mods: EventModifiers,
-    /// Focus can arrive before CEF's asynchronous `on_after_created`.
-    /// Defer it until an imported browser frame proves the host exists.
     focus_pending: bool,
     focus_attempted: bool,
     closing: bool,
@@ -111,8 +85,6 @@ impl DemoApp {
         }
     }
 }
-
-// ── ApplicationHandler ────────────────────────────────────────────────────────
 
 impl ApplicationHandler for DemoApp {
     fn resumed(&mut self, el: &ActiveEventLoop) {
@@ -138,7 +110,6 @@ impl ApplicationHandler for DemoApp {
                     power_preference: wgpu::PowerPreference::HighPerformance,
                     compatible_surface: Some(&surface),
                     force_fallback_adapter: false,
-                    // wgpu 30 limit bucketing, off to keep the adapter's real limits.
                     apply_limit_buckets: false,
                 })
                 .await
@@ -168,7 +139,6 @@ impl ApplicationHandler for DemoApp {
                 width: sz.width.max(1),
                 height: sz.height.max(1),
                 present_mode: wgpu::PresentMode::AutoVsync,
-                // wgpu 30 made surface color space explicit; Auto keeps pre-30 behavior.
                 color_space: wgpu::SurfaceColorSpace::Auto,
                 alpha_mode: wgpu::CompositeAlphaMode::Auto,
                 view_formats: vec![],
@@ -184,8 +154,6 @@ impl ApplicationHandler for DemoApp {
 
         let cef_runtime = self.cef_runtime.take().unwrap();
         let win_size = window.inner_size();
-        // WELD_SCALE forces a scale factor regardless of the display, which is
-        // how the HiDPI path gets exercised on a 1x screen.
         let scale = forced_scale().unwrap_or_else(|| window.scale_factor());
         let initial_url = initial_url();
         let frame_transfer = frame_transfer();
@@ -195,25 +163,13 @@ impl ApplicationHandler for DemoApp {
                 surface: CefSurfaceConfig {
                     initial_url: initial_url.clone(),
                     initial_size: win_size,
-                    // Physical size plus the display scale: CEF lays out at
-                    // size/scale CSS pixels and paints the full physical size.
                     scale_factor: scale as f32,
                     background_color: env_background(),
-                    // WELD_DOWNLOAD_DIR=path accepts downloads into that
-                    // directory; unset refuses them, which is the default.
                     download_dir: std::env::var("WELD_DOWNLOAD_DIR").ok().map(Into::into),
-                    // WELD_PROFILE is an absolute persistent profile directory.
-                    // It must be inside WELD_CACHE_ROOT (or the documented
-                    // default below), because that is CEF's root cache path.
                     user_data_dir: std::env::var_os("WELD_PROFILE").map(Into::into),
                     devtools_protocol: std::env::var("WELD_CDP").is_ok(),
-                    // WELD_PAGE_MESSAGES=1 gives pages window.ipc.postMessage.
                     page_messages: std::env::var("WELD_PAGE_MESSAGES").is_ok(),
-                    // WELD_AUTH=user:pass answers auth challenges; unset
-                    // declines them, which is the default.
                     handle_auth_challenges: std::env::var("WELD_AUTH").is_ok(),
-                    // WELD_PERMISSIONS=grant|deny answers permission requests;
-                    // unset denies them, which is the default.
                     handle_permission_requests: std::env::var("WELD_PERMISSIONS").is_ok(),
                     popup_policy: host_surfaces::popup_policy(),
                     url_scheme_routes: host_surfaces::routes(),
@@ -287,9 +243,6 @@ impl ApplicationHandler for DemoApp {
             },
 
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
-                // The window crossed onto a display with a different density.
-                // A forced WELD_SCALE outranks it: on a 1x panel winit reports
-                // 1.0 here and would undo the very override being tested.
                 if forced_scale().is_some() {
                     log::info!(
                         "ScaleFactorChanged({scale_factor}) ignored: WELD_SCALE pins the scale"
@@ -336,7 +289,6 @@ impl ApplicationHandler for DemoApp {
                 };
                 let vk = keycode_to_vk(kc);
                 if ke.state == ElementState::Pressed {
-                    // RawKeyDown first (non-printable nav/modifier keys rely on this)
                     if let Err(err) = s.producer.send_keyboard_input(KeyEvent {
                         kind: KeyEventKind::RawKeyDown,
                         windows_key_code: vk,
@@ -346,7 +298,6 @@ impl ApplicationHandler for DemoApp {
                     }) {
                         eprintln!("weld demo: send RawKeyDown failed: {err}");
                     }
-                    // Char for printable text — winit's .text field includes Shift
                     if let Some(ch) = ke.text.as_ref().and_then(|t| t.chars().next())
                         && let Err(err) = s.producer.send_keyboard_input(KeyEvent {
                             kind: KeyEventKind::Char,
@@ -608,9 +559,6 @@ impl ApplicationHandler for DemoApp {
                     }
                 }
 
-                // Popup widget surface. CEF paints it separately from the view
-                // and hides it without painting, so both questions get asked
-                // every frame.
                 match s.producer.acquire_popup(&s.host_ctx) {
                     Ok(Some(popup)) => {
                         eprintln!(
@@ -626,22 +574,16 @@ impl ApplicationHandler for DemoApp {
                     eprintln!("weld demo: popup closed");
                 }
 
-                // The page owns the cursor's meaning; the host owns the
-                // pointer. Nothing shows an I-beam unless we apply it.
                 if let Some(shape) = s.producer.poll_cursor_shape() {
                     eprintln!("weld demo: cursor -> {shape:?}");
                     s.window.set_cursor(winit_cursor(&shape));
                 }
 
-                // WELD_COOKIE_URL: request the store once a page has loaded,
-                // then print whatever comes back. Proves the async read.
                 if !s.cookies_requested
                     && s.frames_drawn > 90
                     && let Ok(url) = std::env::var("WELD_COOKIE_URL")
                 {
                     s.cookies_requested = true;
-                    // Write one first, so the read has something to find
-                    // even on a site that sets none.
                     let probe = welding::Cookie {
                         name: "weld_probe".into(),
                         value: "w5".into(),
@@ -661,8 +603,6 @@ impl ApplicationHandler for DemoApp {
                         Err(e) => eprintln!("weld demo: request_cookies failed: {e}"),
                     }
                 }
-                // WELD_SCRIPT: evaluate once the page is up, then print the
-                // value the renderer sent back.
                 if !s.script_requested
                     && s.frames_drawn > 90
                     && let Ok(script) = std::env::var("WELD_SCRIPT")
@@ -735,12 +675,7 @@ impl ApplicationHandler for DemoApp {
                     }
                 }
 
-                // The scripted gestures, for a machine nobody is sitting at:
-                // a <select> dropdown needs a real click, and a key never
-                // reaches the DOM without a real key event.
                 s.frames_drawn += 1;
-                // WELD_FIND=<text> searches once the page is up; WELD_ZOOM
-                // steps the zoom and reports where it landed.
                 if s.frames_drawn == 200 {
                     if let Ok(text) = std::env::var("WELD_FIND") {
                         match s.producer.find(&text, true, false, false) {
@@ -778,8 +713,6 @@ impl ApplicationHandler for DemoApp {
                         Err(e) => eprintln!("weld demo: snapshot request failed: {e}"),
                     }
                 }
-                // WELD_CDP=<method> sends one CDP call once the page is up,
-                // then every reply and event is printed as it arrives.
                 if let Ok(method) = std::env::var("WELD_CDP") {
                     if s.frames_drawn == 200 {
                         let json = format!(r#"{{"id":1,"method":"{method}"}}"#);
@@ -878,9 +811,6 @@ impl ApplicationHandler for DemoApp {
                         rpass.draw(0..3, 0..1);
                     }
 
-                    // Popup widget (select dropdown, autocomplete) over the
-                    // view, clipped to the rect CEF asked for. Same pipeline,
-                    // different viewport.
                     if let (Some(popup), Some(popup_bg)) = (&s.popup, &popup_bg) {
                         let vw = s.surface_config.width as f32;
                         let vh = s.surface_config.height as f32;
@@ -898,12 +828,7 @@ impl ApplicationHandler for DemoApp {
                 }
 
                 s.host_ctx.queue.submit([enc.finish()]);
-                // wgpu 30 moved presentation from SurfaceTexture to Queue.
                 s.host_ctx.queue.present(output);
-                // Outside fixture mode this counts presentation ticks so a
-                // static accelerated browser can still finish. The animated
-                // pixel fixture counts imported frames and cannot report
-                // before a native texture actually arrives.
                 let frame_progress = if pixel_fixture_enabled() {
                     s.frames_imported
                 } else {
@@ -964,12 +889,8 @@ impl ApplicationHandler for DemoApp {
     }
 }
 
-// ── main ──────────────────────────────────────────────────────────────────────
-
 #[allow(dead_code)]
 pub(crate) fn run_direct() -> i32 {
-    // The direct executable cannot supply CEF's Windows sandbox context. Keep
-    // the trusted-content path available only through an explicit opt-in.
     let cef_path = std::env::var("CEF_PATH")
         .expect("CEF_PATH must point to the CEF binary distribution (contains libcef.dll)");
     if std::env::var("WELD_SANDBOX").as_deref() != Ok("unsandboxed") {
@@ -994,15 +915,8 @@ pub(crate) fn run_direct() -> i32 {
     run_browser(runtime)
 }
 
-/// Run inside CEF's Windows bootstrap/client-DLL contract.
-///
-/// # Safety
-///
-/// The pointers must be the unmodified values received by `RunWinMain`.
 #[allow(dead_code)]
 pub(crate) unsafe fn run_bootstrap(instance: *mut std::ffi::c_void, sandbox_info: *mut u8) -> i32 {
-    // Sandboxed subprocesses may receive a reduced environment. The supported
-    // bundle keeps libcef beside bootstrap.exe, so that location is canonical.
     let cef_path = std::env::current_exe()
         .ok()
         .and_then(|path| path.parent().map(std::path::Path::to_path_buf))
@@ -1011,8 +925,6 @@ pub(crate) unsafe fn run_bootstrap(instance: *mut std::ffi::c_void, sandbox_info
         eprintln!("weld demo: cannot locate the bundled CEF distribution");
         return 110;
     };
-    // SAFETY: the exported entry point forwards CEF's values without alteration,
-    // and the bootstrap retains the context for the duration of this call.
     let context =
         match unsafe { welding::CefWindowsSandboxContext::from_raw(instance, sandbox_info) } {
             Ok(context) => context,
@@ -1043,7 +955,6 @@ pub(crate) unsafe fn run_bootstrap(instance: *mut std::ffi::c_void, sandbox_info
 
 fn runtime_config(cef_path: &str, sandbox: CefSandboxMode) -> CefRuntimeConfig {
     let mut runtime_config = CefRuntimeConfig::new(cef_path, sandbox);
-    // WELD_SWITCHES=disable-popup-blocking,lang=en-GB
     if let Ok(list) = std::env::var("WELD_SWITCHES") {
         runtime_config.command_line_switches = list
             .split(',')
@@ -1058,12 +969,9 @@ fn runtime_config(cef_path: &str, sandbox: CefSandboxMode) -> CefRuntimeConfig {
             runtime_config.command_line_switches
         );
     }
-    // WELD_CACHE_ROOT is the CEF root cache. WELD_PROFILE must name a child
-    // path, but its final directory must be left for CEF to create.
     runtime_config.cache_path = std::env::var_os("WELD_CACHE_ROOT")
         .map(Into::into)
         .or_else(|| Some(std::env::temp_dir().join("wgpu-weld-demo-cache")));
-    // WELD_UA replaces the whole User-Agent; WELD_UA_PRODUCT only the token.
     runtime_config.user_agent = std::env::var("WELD_UA").ok();
     runtime_config.user_agent_product = std::env::var("WELD_UA_PRODUCT").ok();
     runtime_config.url_schemes = host_surfaces::schemes();
@@ -1071,7 +979,6 @@ fn runtime_config(cef_path: &str, sandbox: CefSandboxMode) -> CefRuntimeConfig {
 }
 
 fn run_browser(runtime: CefRuntime) -> i32 {
-    // Renderer/GPU helpers returned above before logging is initialized.
     let _ = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info"))
         .try_init();
 
@@ -1194,9 +1101,6 @@ fn pixel_fixture_expected(format: wgpu::TextureFormat) -> Option<[u8; 4]> {
     }
 }
 
-/// `WELD_TIMEOUT_SECS=N`: gracefully close an unattended run after N seconds.
-/// Unlike the frame limit, this works when a real GPU rejects CEF's native
-/// frame import but the browser/input path is still being tested.
 fn exit_after_seconds() -> Option<Duration> {
     std::env::var("WELD_TIMEOUT_SECS")
         .ok()
@@ -1204,7 +1108,6 @@ fn exit_after_seconds() -> Option<Duration> {
         .map(Duration::from_secs)
 }
 
-/// Shared vocabulary to winit's icons.
 fn winit_cursor(shape: &welding::CursorShape) -> winit::window::Cursor {
     use welding::CursorShape as S;
     use winit::window::CursorIcon as I;
@@ -1227,26 +1130,18 @@ fn winit_cursor(shape: &welding::CursorShape) -> winit::window::Cursor {
         S::Grabbing => I::Grabbing,
         S::ZoomIn => I::ZoomIn,
         S::ZoomOut => I::ZoomOut,
-        // Includes CEF's "hidden cursor" request, which winit expresses as
-        // set_cursor_visible rather than an icon; left as Default here.
         S::Custom(_) => I::Default,
         _ => I::Default,
     };
     icon.into()
 }
 
-/// WELD_SCALE pins the scale factor for testing HiDPI on a 1x display. When it
-/// is set it has to survive winit's ScaleFactorChanged, which reports the real
-/// display density.
 fn forced_scale() -> Option<f64> {
     std::env::var("WELD_SCALE")
         .ok()
         .and_then(|v| v.parse::<f64>().ok())
 }
 
-/// `WELD_BACKGROUND=transparent` for alpha-0 windowless painting,
-/// `WELD_BACKGROUND=rrggbb` for an opaque colour; unset or unparsable is the
-/// library default (opaque white).
 fn env_background() -> Option<[u8; 3]> {
     match std::env::var("WELD_BACKGROUND") {
         Ok(v) if v.eq_ignore_ascii_case("transparent") => None,

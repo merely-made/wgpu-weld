@@ -1,21 +1,4 @@
-// Copyright 2026 Mark Alan Boykin
-// This Source Code Form is subject to the terms of the Mozilla Public
-// License, v. 2.0. If a copy of the MPL was not distributed with this
-// file, You can obtain one at https://mozilla.org/MPL/2.0/.
-// SPDX-License-Identifier: MPL-2.0
-
-//! Page-to-host messages: `window.ipc.postMessage("text")`.
-//!
-//! The renderer installs the function and the browser process turns each call
-//! into [`CefSurfaceEvent::WebMessage`](crate::CefSurfaceEvent::WebMessage).
-//! Both ends apply the same policy. The renderer's check decides what a page
-//! sees; the browser's check is the one that holds if a renderer is
-//! compromised, and the URL it reports comes from CEF's own frame state, never
-//! from the message.
-
-/// Process message carrying one page message, renderer to browser.
 const WEB_MESSAGE: &str = "weld.message";
-/// `extra_info` key telling every renderer of a browser to install `window.ipc`.
 const ENABLED_KEY: &str = "weld.page_messages";
 
 const NOT_A_STRING: &str = "window.ipc.postMessage takes one string";
@@ -34,8 +17,6 @@ mod cef_backed {
         sync::{Arc, Mutex},
     };
 
-    /// Creation-time data CEF hands to each renderer that hosts the browser,
-    /// including ones it starts later for a cross-site navigation.
     pub(crate) fn extra_info(enabled: bool) -> Option<cef::DictionaryValue> {
         if !enabled {
             return None;
@@ -45,8 +26,6 @@ mod cef_backed {
         Some(info)
     }
 
-    /// Browser side. `None` means the message is not ours; `Some(None)` means
-    /// it was ours and refused.
     pub(crate) fn receive(
         enabled: bool,
         frame: Option<&mut cef::Frame>,
@@ -69,7 +48,6 @@ mod cef_backed {
         )
     }
 
-    /// Browsers in this renderer process whose pages may post messages.
     #[derive(Clone, Default)]
     pub(crate) struct BrowserSet(Arc<Mutex<HashSet<i32>>>);
 
@@ -92,8 +70,6 @@ mod cef_backed {
             }
         }
 
-        /// Define `window.ipc` in a new main-frame context. CEF has already
-        /// entered the context, and no page script has run in it yet.
         pub(crate) fn install(
             &self,
             browser: Option<&mut cef::Browser>,
@@ -118,8 +94,6 @@ mod cef_backed {
                 log::error!("weld: could not create window.ipc");
                 return;
             };
-            // As fixed as wry's frozen object: a page script cannot swap in
-            // its own postMessage and read what other scripts send.
             use cef::sys::cef_v8_propertyattribute_t as Attribute;
             let fixed = Attribute::V8_PROPERTY_ATTRIBUTE_READONLY
                 | Attribute::V8_PROPERTY_ATTRIBUTE_DONTDELETE;
@@ -136,8 +110,6 @@ mod cef_backed {
             Some([Some(value), ..]) if value.is_string() != 0 => value.string_value(),
             _ => return Err(NOT_A_STRING),
         };
-        // The function's own context, so a same-origin iframe calling
-        // `parent.ipc.postMessage` still sends from the main frame.
         let frame = cef::v8_context_get_current_context()
             .and_then(|context| context.frame())
             .filter(|frame| frame.is_valid() != 0)
@@ -163,7 +135,6 @@ mod cef_backed {
             ) -> ::std::os::raw::c_int {
                 crate::callback_boundary(|| {
                     if let (Err(reason), Some(exception)) = (post(arguments), exception) {
-                        // Assigning would drop CEF's out-pointer and lose the text.
                         exception.try_set(reason);
                     }
                     1

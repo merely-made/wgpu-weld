@@ -1,56 +1,24 @@
-// Copyright 2026 Mark Alan Boykin
-// This Source Code Form is subject to the terms of the Mozilla Public
-// License, v. 2.0. If a copy of the MPL was not distributed with this
-// file, You can obtain one at https://mozilla.org/MPL/2.0/.
-// SPDX-License-Identifier: MPL-2.0
-
-//! System printing where the host owns the dialog and the spooler.
-//!
-//! CEF has no print dialog on Linux. It asks the embedder for the page layout,
-//! renders a PDF, and hands that file back to be printed. `welding` carries
-//! both questions to the host and never picks a printer itself:
-//!
-//! 1. [`NavigationEvent::PrintRequested`](crate::NavigationEvent::PrintRequested)
-//!    arrives. The host shows its dialog, then calls
-//!    [`continue_print`](crate::CefSurfaceProducer::continue_print) or
-//!    [`cancel_print`](crate::CefSurfaceProducer::cancel_print).
-//! 2. [`NavigationEvent::PrintJobReady`](crate::NavigationEvent::PrintJobReady)
-//!    names a PDF. The host spools it, then calls
-//!    [`finish_print`](crate::CefSurfaceProducer::finish_print), after which
-//!    CEF deletes the file.
-//! 3. [`NavigationEvent::PrintEnded`](crate::NavigationEvent::PrintEnded)
-//!    closes the print, however it went.
-//!
-//! The printer, copies, duplex and colour are absent from [`PrintLayout`]
-//! because they do not change the PDF: they belong to the spooler the host
-//! hands it to.
-
 use std::sync::Mutex;
 
 use crate::error::WeldError;
 
-/// Identifies one print from its request to its end.
 pub type PrintId = u32;
 
 const MM_PER_INCH: f64 = 25.4;
 
-/// A sheet, in portrait orientation.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PrintPaper {
     pub width_mm: f64,
     pub height_mm: f64,
-    /// The strip along every edge the printer cannot mark.
     pub unprintable_mm: f64,
 }
 
 impl PrintPaper {
-    /// US Letter, 8.5 x 11 inches, with a quarter-inch unprintable edge.
     pub const LETTER: Self = Self {
         width_mm: 215.9,
         height_mm: 279.4,
         unprintable_mm: 6.35,
     };
-    /// ISO A4, with a quarter-inch unprintable edge.
     pub const A4: Self = Self {
         width_mm: 210.0,
         height_mm: 297.0,
@@ -58,16 +26,12 @@ impl PrintPaper {
     };
 }
 
-/// What the host's print dialog decided about the rendered pages.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PrintLayout {
     pub paper: PrintPaper,
     pub landscape: bool,
-    /// Inclusive page ranges, counted from 1. Empty prints every page.
     pub page_ranges: Vec<(u32, u32)>,
-    /// Print the selected part of the page alone.
     pub selection_only: bool,
-    /// Resolution for anything Chromium has to rasterize. Text stays vector.
     pub dpi: u32,
 }
 
@@ -83,14 +47,11 @@ impl Default for PrintLayout {
     }
 }
 
-/// A validated [`PrintLayout`] in the units CEF takes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct DeviceLayout {
     pub(crate) dpi: i32,
     pub(crate) sheet: (i32, i32),
-    /// x, y, width, height.
     pub(crate) printable: (i32, i32, i32, i32),
-    /// Inclusive, counted from 0.
     pub(crate) page_ranges: Vec<(u32, u32)>,
 }
 
@@ -102,7 +63,6 @@ impl PrintLayout {
         }
         let units = |mm: f64| {
             let value = (mm / MM_PER_INCH * f64::from(self.dpi)).round();
-            // NaN is in no range. The bound keeps the cast exact.
             (0.0..=1_000_000.0).contains(&value).then_some(value as i32)
         };
         let (Some(width), Some(height), Some(edge)) = (
@@ -131,13 +91,6 @@ impl PrintLayout {
     }
 }
 
-/// Add Chromium's out-of-process print drivers to a `disable-features` list.
-///
-/// CEF 156 turns them on for Linux but never registers a client with the
-/// service they need, so rendering a `CefPrintHandler` job aborts the browser
-/// process (`PrintBackendServiceManager::GetRemoteIdForQueryWithUiClientId`).
-/// In process, the same job works. A repeated switch replaces the earlier one,
-/// so whatever the host disabled has to be carried along.
 pub(crate) fn without_print_service(disabled: &str) -> String {
     const FEATURE: &str = "EnableOopPrintDrivers";
     if disabled.is_empty() {
@@ -149,20 +102,14 @@ pub(crate) fn without_print_service(disabled: &str) -> String {
     }
 }
 
-/// Where the current print stands. `D` answers the dialog, `J` the job.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Stage<D, J> {
-    /// The host is choosing a layout.
     Dialog(D),
-    /// Chromium is rendering; nothing is waiting on the host.
     Rendering,
-    /// The host is spooling the PDF.
     Job(J),
-    /// Answered for the last time.
     Closing,
 }
 
-/// The one print a browser can have in progress, per CEF's contract.
 pub(crate) struct Prints<D, J> {
     inner: Mutex<Inner<D, J>>,
 }
@@ -185,8 +132,6 @@ impl<D, J> Default for Prints<D, J> {
     }
 }
 
-// Callbacks are always handed back to the caller, never run in here: CEF can
-// re-enter the print handler from inside one while the lock is held.
 impl<D, J> Prints<D, J> {
     pub(crate) fn set_enabled(&self, enabled: bool) {
         crate::callback_lock(&self.inner).enabled = enabled;
@@ -196,9 +141,6 @@ impl<D, J> Prints<D, J> {
         crate::callback_lock(&self.inner).enabled
     }
 
-    /// Name a print request, and hold its dialog callback if the host will
-    /// answer. `false` means the request is refused and the id already spent:
-    /// answering is off, or another print is still open.
     pub(crate) fn begin(&self, dialog: D) -> (PrintId, bool) {
         let mut inner = crate::callback_lock(&self.inner);
         let id = inner.allocate();
@@ -225,7 +167,6 @@ impl<D, J> Prints<D, J> {
         }
     }
 
-    /// Hold the rendered job. `Err` returns it when no print is rendering.
     pub(crate) fn job_ready(&self, job: J) -> Result<PrintId, J> {
         let mut inner = crate::callback_lock(&self.inner);
         match &mut inner.current {
@@ -253,14 +194,12 @@ impl<D, J> Prints<D, J> {
         }
     }
 
-    /// Forget the current print and return whatever it was holding.
     pub(crate) fn end(&self) -> Option<(PrintId, Stage<D, J>)> {
         crate::callback_lock(&self.inner).current.take()
     }
 }
 
 impl<D, J> Inner<D, J> {
-    /// 0 reads like "no print" in host code, so it is never handed out.
     fn allocate(&mut self) -> PrintId {
         self.next_id = self.next_id.checked_add(1).unwrap_or(1);
         self.next_id

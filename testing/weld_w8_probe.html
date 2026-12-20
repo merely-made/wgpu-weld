@@ -6,7 +6,6 @@
 <p>weldmatch four</p><p>weldmatch five</p><p>weldmatch six</p>
 <p>weldmatch seven</p>
 <script>
-  // A same-document entry is sufficient to exercise CEF's back-state query.
   history.pushState({ probe: 2 }, "", "#second");
   function report() {
     document.title = `history:${history.length};w:${window.innerWidth}`;

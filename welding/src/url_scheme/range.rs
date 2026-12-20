@@ -1,16 +1,5 @@
-// Copyright 2026 Mark Alan Boykin
-// This Source Code Form is subject to the terms of the Mozilla Public
-// License, v. 2.0. If a copy of the MPL was not distributed with this
-// file, You can obtain one at https://mozilla.org/MPL/2.0/.
-// SPDX-License-Identifier: MPL-2.0
-
-//! Byte ranges over a whole body. CEF would skip to the start of a range but
-//! keep the handler's `200`, and it ignores suffix ranges.
-
 use super::UrlSchemeResponse;
 
-/// Narrow a `200` to the requested range (RFC 9110 section 14). A missing,
-/// malformed or multi-part range leaves the response whole, as the RFC allows.
 pub(super) fn apply(range: Option<&str>, mut response: UrlSchemeResponse) -> UrlSchemeResponse {
     if response.status != 200 {
         return response;
@@ -32,8 +21,6 @@ pub(super) fn apply(range: Option<&str>, mut response: UrlSchemeResponse) -> Url
     }
 }
 
-/// `None`: not a range to honour. `Some(None)`: outside the body. Otherwise the
-/// first and last byte, inclusive.
 fn parse(range: &str, total: usize) -> Option<Option<(usize, usize)>> {
     let spec = range.trim().strip_prefix("bytes=")?;
     let (first, last) = spec.split_once('-')?;

@@ -1,18 +1,5 @@
-// Copyright 2026 Mark Alan Boykin
-// This Source Code Form is subject to the terms of the Mozilla Public
-// License, v. 2.0. If a copy of the MPL was not distributed with this
-// file, You can obtain one at https://mozilla.org/MPL/2.0/.
-// SPDX-License-Identifier: MPL-2.0
-
-//! macOS: retained `IOSurfaceRef` -> `MTLTexture` -> Graft -> wgpu Metal.
-//!
-//! Welding owns the CEF/IOSurface lifetime and texture descriptor. Graft owns
-//! the backend-specific `MTLTexture` -> `wgpu::Texture` wrapper.
-
 use super::*;
 
-/// The Apple half of [`WgpuTextureImporter::import`] for
-/// [`NativeFrame::MetalTextureRef`] frames.
 pub(super) fn import_metal(
     frame: MetalTextureRef,
     ctx: &HostWgpuContext,
@@ -40,9 +27,6 @@ pub(super) fn import_metal(
         ))
     })?;
 
-    // SAFETY: `io_surface` was checked non-null, and `MetalTextureRef` holds a retained
-    // IOSurfaceRef for the frame's lifetime, so the reference is valid here;
-    // the descriptor matches the frame's checked nonzero size and format.
     let mtl_texture = unsafe {
         let mtl_device =
             crate::wgpu_compat::metal_device(&ctx.device).ok_or(ImportError::BackendMismatch {
@@ -50,9 +34,6 @@ pub(super) fn import_metal(
                 wgpu: ctx.backend,
             })?;
 
-        // `newTextureWithDescriptor:iosurface:plane:` takes the CoreFoundation
-        // `IOSurfaceRef`, not the ObjC `IOSurface` class, and CEF hands us the
-        // retained CF pointer.
         let io_surface = &*(frame.io_surface as *const IOSurfaceRef);
         let descriptor =
             MTLTextureDescriptor::texture2DDescriptorWithPixelFormat_width_height_mipmapped(

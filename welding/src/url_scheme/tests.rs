@@ -1,9 +1,3 @@
-// Copyright 2026 Mark Alan Boykin
-// This Source Code Form is subject to the terms of the Mozilla Public
-// License, v. 2.0. If a copy of the MPL was not distributed with this
-// file, You can obtain one at https://mozilla.org/MPL/2.0/.
-// SPDX-License-Identifier: MPL-2.0
-
 use super::*;
 
 fn exchange() -> (Arc<Exchange>, UrlSchemeResponder) {
@@ -14,7 +8,6 @@ fn exchange() -> (Arc<Exchange>, UrlSchemeResponder) {
     (exchange, responder)
 }
 
-/// A wake that records what it was told.
 fn wake(log: &Arc<Mutex<Vec<bool>>>) -> Option<Wake> {
     let log = log.clone();
     Some(Box::new(move |answered| log.lock().unwrap().push(answered)))
@@ -22,7 +15,6 @@ fn wake(log: &Arc<Mutex<Vec<bool>>>) -> Option<Wake> {
 
 #[test]
 fn defaults_are_a_secure_fetchable_origin_that_respects_csp() {
-    // STANDARD | SECURE | CORS_ENABLED | FETCH_ENABLED in cef_types.h.
     assert_eq!(UrlScheme::new("app").options(), 1 | 8 | 16 | 64);
 }
 

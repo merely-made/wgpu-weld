@@ -1,11 +1,3 @@
-// Copyright 2026 Mark Alan Boykin
-// This Source Code Form is subject to the terms of the Mozilla Public
-// License, v. 2.0. If a copy of the MPL was not distributed with this
-// file, You can obtain one at https://mozilla.org/MPL/2.0/.
-// SPDX-License-Identifier: MPL-2.0
-
-//! One CEF download handler for all three windowless producers.
-
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -53,7 +45,6 @@ cef::wrap_download_handler! {
                 ) else {
                     return 0;
                 };
-                // Publish the start before continuing: CEF may re-enter us.
                 let path: cef::CefString = destination.to_string_lossy().as_ref().into();
                 callback.cont(Some(&path), 0);
                 1
@@ -88,8 +79,6 @@ cef::wrap_download_handler! {
                 };
                 self.downloads.update(&self.events, update, Instant::now());
 
-                // All item reads and bookkeeping precede foreign calls. A
-                // terminal update already retired any pending operation.
                 if let Some(callback) = callback
                     && let Some(op) = self.downloads.take_pending(id)
                 {

@@ -1,25 +1,3 @@
-// Copyright 2026 Mark Alan Boykin
-// This Source Code Form is subject to the terms of the Mozilla Public
-// License, v. 2.0. If a copy of the MPL was not distributed with this
-// file, You can obtain one at https://mozilla.org/MPL/2.0/.
-// SPDX-License-Identifier: MPL-2.0
-
-//! Downloads: CEF offers one, `welding` picks where it lands, the host watches
-//! and steers it.
-//!
-//! CEF asks `OnBeforeDownload` where to put the file and will cancel the
-//! download unless the callback is answered *during* the call. There is no time
-//! to ask the host and wait for a reply — on Linux and macOS the host thread is
-//! CEF's UI thread, so waiting would stop the loop carrying the answer, the
-//! same reason cookies are request-then-poll. So the destination is policy,
-//! set once on `CefSurfaceConfig::download_dir`, and the host steers afterwards
-//! with `cancel_download` / `pause_download` / `resume_download`.
-//!
-//! Those three cannot act immediately either: CEF's `DownloadItemCallback` is
-//! callback-scoped, like the paint handles, and only exists inside
-//! `OnDownloadUpdated`. A host request is therefore recorded and applied on the
-//! next update, which arrives promptly while a download is running.
-
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -32,10 +10,8 @@ mod cef_handler;
 #[cfg(feature = "cef-runtime")]
 pub(crate) use cef_handler::WeldDownloadHandler;
 
-/// Identifies one download for as long as the producer lives.
 pub type DownloadId = u32;
 
-/// What the host asked to do with an in-flight download.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DownloadOp {
     Cancel,
@@ -43,9 +19,6 @@ pub enum DownloadOp {
     Resume,
 }
 
-/// Progress is reported at most this often per download, plus always once more
-/// when it finishes. CEF updates far more often than any progress bar needs,
-/// and an unthrottled event per update is a log flood waiting to happen.
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
 
 #[derive(Default)]
@@ -100,13 +73,6 @@ impl Downloads {
         crate::callback_lock(&self.inner).dir = dir;
     }
 
-    /// Where a download called `suggested_name` should be written, or `None`
-    /// when no download directory is configured and the download is refused.
-    ///
-    /// The name is attacker-influenced: it arrives from the server's
-    /// `Content-Disposition` or the URL. Only its final component is used, so a
-    /// suggestion of `../../.bashrc` or `C:\Windows\evil.dll` lands inside the
-    /// configured directory as `.bashrc` / `evil.dll` rather than escaping it.
     pub(crate) fn destination_for(&self, suggested_name: &str) -> Option<PathBuf> {
         let dir = crate::callback_lock(&self.inner).dir.clone()?;
         Some(native_path(dir.join(safe_file_name(suggested_name))))
@@ -116,7 +82,6 @@ impl Downloads {
         crate::callback_lock(&self.inner).dir.is_some()
     }
 
-    /// Record a host request. Applied on the download's next update.
     pub(crate) fn request(&self, id: DownloadId, op: DownloadOp) {
         if let Some(transfer) = crate::callback_lock(&self.inner).active.get_mut(&id) {
             transfer.pending = Some(op);
@@ -131,8 +96,6 @@ impl Downloads {
             .take()
     }
 
-    /// Answer a duplicate offer with the original destination, without
-    /// publishing another start or resetting outstanding controls.
     fn accept(
         &self,
         events: &WebEventQueue,
@@ -170,8 +133,6 @@ impl Downloads {
             terminal,
         } = update;
         let mut inner = crate::callback_lock(&self.inner);
-        // CEF may send updates before the destination is accepted or again
-        // after the terminal one. Neither belongs to an active transfer.
         let Some(transfer) = inner.active.get_mut(&id) else {
             return;
         };
@@ -214,12 +175,7 @@ impl Downloads {
     }
 }
 
-/// The final path component of `name`, with anything that would leave the
-/// download directory removed. Falls back to `download` when nothing usable is
-/// left, so a hostile or empty suggestion still produces a writable path.
 fn safe_file_name(name: &str) -> String {
-    // Split on both separators: a Windows-style name can arrive on Linux and
-    // `Path::file_name` would keep the backslashes as part of the name there.
     let last = name
         .rsplit(['/', '\\'])
         .next()
@@ -237,17 +193,6 @@ fn safe_file_name(name: &str) -> String {
     }
 }
 
-/// Give CEF the platform's own separators.
-///
-/// CEF on Windows **silently discards** a download whose destination contains
-/// forward slashes. `on_before_download` is answered, the transfer runs to
-/// completion and reports every byte, and then nothing is written: no file, no
-/// `.crdownload` partial, `is_complete` never true and `full_path` empty for
-/// the life of the item. There is no error anywhere to notice.
-///
-/// A host is well within its rights to hand over `C:/downloads`, and one under
-/// Git Bash or any POSIX-shaped config will. Normalising here costs nothing and
-/// removes a failure mode whose only symptom is a file that never appears.
 #[cfg(windows)]
 fn native_path(path: PathBuf) -> PathBuf {
     let s = path.to_string_lossy();
@@ -416,7 +361,6 @@ mod tests {
         let now = Instant::now();
         f.update(3, 17, None, now);
         f.downloads.request(3, DownloadOp::Cancel);
-        // The engine interrupted before the next opportunity to cancel.
         f.update(3, 65, Outcome::from_cef(false, Some(21), false), now);
         f.progress(3, 17);
         f.progress(3, 65);
@@ -431,7 +375,6 @@ mod tests {
         f.update(3, 120, Some(Outcome::Complete), now);
         f.update(3, 72, None, now + PROGRESS_INTERVAL);
         assert!(f.events.poll().is_none());
-        // Reusing an ID cannot inherit an old control or throttle.
         f.start(3);
         assert_eq!(f.downloads.take_pending(3), None);
         f.update(3, 0, None, now);

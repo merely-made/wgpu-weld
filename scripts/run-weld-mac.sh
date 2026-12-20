@@ -1,8 +1,4 @@
 #!/usr/bin/env bash
-# Launch a bundled demo-weld-mac through the logged-in LaunchServices session
-# and wait for the exact application executable to finish. `open -W` is not a
-# reliable wait primitive on self-hosted macOS runners: the app can launch
-# successfully while `open` reports that it could not obtain a PID.
 
 set -u
 
@@ -75,8 +71,6 @@ while [[ $SECONDS -lt $deadline ]]; do
   elif [[ $saw_process -eq 1 ]]; then
     exit 0
   elif [[ $SECONDS -ge $launch_deadline && ( -s "$stdout" || -s "$stderr" ) ]]; then
-    # A very short-lived process can fall between polls. Its redirected output
-    # is still sufficient for the caller to judge the required receipt.
     exit 0
   fi
   sleep 0.1

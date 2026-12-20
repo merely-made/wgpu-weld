@@ -1,17 +1,3 @@
-// Copyright 2026 Mark Alan Boykin
-// This Source Code Form is subject to the terms of the Mozilla Public
-// License, v. 2.0. If a copy of the MPL was not distributed with this
-// file, You can obtain one at https://mozilla.org/MPL/2.0/.
-// SPDX-License-Identifier: MPL-2.0
-
-//! Linux CEF producer: accelerated OSR via native pixmap / DMABUF planes
-//! and Vulkan external memory.
-//!
-//! # DMABUF fd lifetime
-//!
-//! A CEF image belongs to Chromium's pool. The callback snapshots the pixels
-//! before returning. Holding a duplicate descriptor alone cannot prevent reuse.
-
 use std::sync::{Arc, Mutex};
 
 use dpi::PhysicalSize;
@@ -32,15 +18,11 @@ use cef::{
     ImplMediaAccessCallback, ImplPermissionPromptCallback, ImplProcessMessage,
 };
 
-// ── Public config ─────────────────────────────────────────────────────────────
-
 #[derive(Default)]
 pub struct LinuxCefConfig {
     pub surface: CefSurfaceConfig,
 }
 
-/// Linux frame transfer and device selection. On a multi-GPU machine name
-/// the DRM render node Chromium uses; the default selects a single available node.
 #[derive(Clone, Debug, Default)]
 pub struct LinuxFrameOptions {
     pub transfer: crate::FrameTransfer,
@@ -66,8 +48,6 @@ impl LinuxFrameSlot {
     }
 }
 
-// ── Shared callback state ─────────────────────────────────────────────────────
-
 #[cfg(feature = "cef-runtime")]
 #[derive(Clone)]
 struct WeldRenderHandlerInner {
@@ -82,15 +62,9 @@ struct WeldRenderHandlerInner {
     metrics: Arc<Mutex<crate::view::ViewMetrics>>,
 }
 
-// ── cef-runtime: render handler + client ─────────────────────────────────────
-
-// too_many_arguments: CEF vtable glue takes one argument per handler; the
-// signatures are dictated by CEF, and a params struct would carry the same names.
 #[allow(clippy::too_many_arguments)]
 #[cfg(feature = "cef-runtime")]
 mod cef_backed;
-
-// ── Producer struct ───────────────────────────────────────────────────────────
 
 pub struct LinuxCefProducer {
     #[cfg(feature = "cef-runtime")]
@@ -125,8 +99,6 @@ pub struct LinuxCefProducer {
     devtools: Arc<crate::devtools::DevToolsChannel>,
     #[cfg(feature = "cef-runtime")]
     snapshots: Arc<crate::snapshot::SnapshotChannel>,
-    /// Keeps the CDP subscription alive: dropping the registration
-    /// unsubscribes, so the observer must outlive the producer's interest.
     #[cfg(feature = "cef-runtime")]
     _devtools_registration: Option<cef::Registration>,
     #[cfg(feature = "cef-runtime")]
@@ -139,9 +111,6 @@ pub struct LinuxCefProducer {
     size: PhysicalSize<u32>,
 }
 
-// needless_return: cfg-dispatch bodies end in `return X;` because a cfg-gated
-// scaffold block follows; when the runtime arm is the only one compiled the
-// return looks needless to clippy but the idiom requires it.
 #[allow(clippy::needless_return)]
 impl LinuxCefProducer {
     pub fn new(_runtime: &CefRuntime, config: LinuxCefConfig) -> Result<Self, WeldError> {
@@ -156,9 +125,6 @@ impl LinuxCefProducer {
         #[cfg(feature = "cef-runtime")]
         {
             let url: cef::CefString = config.surface.initial_url.as_str().into();
-            // Passing no request context selects CEF's process-global profile.
-            // Build one even for the in-memory case so every producer owns its
-            // cookies, storage, and permission decisions.
             let mut request_context = crate::profile::create_ready(_runtime, &config.surface)?;
 
             let (mut wired, finish) = Self::wire(config.surface, options)?;
@@ -186,7 +152,6 @@ impl LinuxCefProducer {
         }
     }
 
-    /// Build a surface's handlers, and the producer its browser will complete.
     #[cfg(feature = "cef-runtime")]
     fn wire(
         config: CefSurfaceConfig,
@@ -287,10 +252,6 @@ impl LinuxCefProducer {
         let window_info = cef::WindowInfo {
             windowless_rendering_enabled: 1,
             shared_texture_enabled: shared_texture.into(),
-            // external_begin_frame_enabled = 0 lets CEF drive paints
-            // itself at `windowless_frame_rate`. Setting it to 1 would
-            // require the host to call SendExternalBeginFrame on every
-            // tick (e.g. to genlock with the host renderer's vsync).
             external_begin_frame_enabled: 0,
             ..Default::default()
         };
@@ -334,11 +295,6 @@ impl LinuxCefProducer {
         Ok((wired, finish))
     }
 
-    /// Take a popup surface announced by
-    /// [`NavigationEvent::PopupBrowserOpened`](crate::NavigationEvent::PopupBrowserOpened).
-    ///
-    /// It is an ordinary producer from here on: the host drives it, and closes
-    /// it before dropping it. Popups nobody took close with their opener.
     pub fn take_popup_browser(&mut self, id: crate::PopupBrowserId) -> Option<Self> {
         #[cfg(feature = "cef-runtime")]
         {
@@ -352,11 +308,6 @@ impl LinuxCefProducer {
     }
 }
 
-// ── CefSurfaceProducer impl ───────────────────────────────────────────────────
-
-// unreachable_code: cfg-gated fallback Errs are unreachable on the cef-runtime path.
-// unused_variables/mut: parameters used only in cfg(cef-runtime) branches appear unused on scaffold path.
-// needless_return: cfg-dispatch bodies end in `return X;` so the scaffold block can follow.
 #[allow(
     unreachable_code,
     unused_mut,
@@ -364,8 +315,6 @@ impl LinuxCefProducer {
     clippy::needless_return
 )]
 impl LinuxCefProducer {
-    /// Answer a held permission request. Media hands back the subset being
-    /// granted, everything else an accept/deny result.
     fn answer_permission(
         &mut self,
         id: crate::PermissionId,
@@ -399,11 +348,6 @@ impl LinuxCefProducer {
         }
     }
 
-    /// Subscribe to CDP if asked and not already subscribed.
-    ///
-    /// Lazy on purpose: the browser is created asynchronously, so there is no
-    /// host to register against until it exists. Dropping the registration
-    /// unsubscribes, so it is kept on the producer.
     #[cfg(feature = "cef-runtime")]
     fn ensure_devtools_observer(&mut self) -> Result<(), WeldError> {
         if self._devtools_registration.is_some() {
@@ -430,8 +374,6 @@ impl LinuxCefProducer {
         self.ensure_devtools_observer()
     }
 
-    /// Record a download request. It is applied on that download's next
-    /// update, because CEF's download callback exists only inside one.
     fn request_download(
         &mut self,
         id: crate::DownloadId,
@@ -455,9 +397,6 @@ impl LinuxCefProducer {
     }
 }
 
-// unreachable_code: shared fallback tails are unreachable on the cef-runtime path.
-// unused_variables: parameters used only in cfg(cef-runtime) branches appear unused on scaffold path.
-// needless_return: cfg-dispatch bodies end in `return X;` so the scaffold block can follow.
 #[allow(unreachable_code, unused_variables, clippy::needless_return)]
 impl CefSurfaceProducer for LinuxCefProducer {
     fn frame_transfer(&self) -> crate::FrameTransfer {
@@ -521,7 +460,6 @@ impl CefSurfaceProducer for LinuxCefProducer {
             let Some(rect) = self.popup.rect_if_visible() else {
                 return Ok(None);
             };
-            // CEF reports popup geometry in DIP; hosts draw in physical pixels.
             let rect = crate::callback_lock(&self.metrics).rect_to_physical(rect);
             let frame = crate::callback_lock(&self.popup_slot).take()?;
             return match frame {
@@ -681,20 +619,10 @@ impl CefSurfaceProducer for LinuxCefProducer {
                 from: selection.0,
                 to: selection.1,
             };
-            // `replacement_range` must be a real pointer, never None. CEF's own
-            // C++ wrapper takes it by reference and so always passes one, which
-            // makes non-null the C API's contract; libcef's generated entry
-            // point verifies it and returns early on NULL. That return is
-            // silent in a release build, so passing None here did not fail --
-            // it dropped every composition before CEF saw it. UINT32_MAX twice
-            // is the invalid range that means "replace nothing", which is what
-            // cefclient passes.
             let no_replacement = cef::Range {
                 from: u32::MAX,
                 to: u32::MAX,
             };
-            // No underlines: CEF renders the composition inside the page, and
-            // the default styling is what a page author expects.
             host.ime_set_composition(Some(&text), None, Some(&no_replacement), Some(&selection));
             return Ok(());
         }
@@ -707,8 +635,6 @@ impl CefSurfaceProducer for LinuxCefProducer {
         #[cfg(feature = "cef-runtime")]
         if let Some(host) = self.browser.host() {
             let text: cef::CefString = text.into();
-            // Same contract as ime_set_composition: a NULL replacement_range is
-            // dropped silently by libcef's entry point.
             let no_replacement = cef::Range {
                 from: u32::MAX,
                 to: u32::MAX,
@@ -747,9 +673,6 @@ impl CefSurfaceProducer for LinuxCefProducer {
         #[cfg(feature = "cef-runtime")]
         {
             self.metrics.lock().unwrap().set_scale(scale);
-            // CEF only re-reads GetViewRect / GetScreenInfo when told the view
-            // changed, so a scale change has to be announced like a resize or
-            // nothing repaints at the new density.
             if let Some(host) = self.browser.host() {
                 host.notify_screen_info_changed();
                 host.was_resized();
@@ -799,8 +722,6 @@ impl CefSurfaceProducer for LinuxCefProducer {
         #[cfg(feature = "cef-runtime")]
         {
             if let Some(host) = self.browser.host() {
-                // The same pair `resize` uses: was_resized makes CEF re-query
-                // the view rect, invalidate asks for the paint itself.
                 host.was_resized();
                 host.invalidate(cef::PaintElementType::default());
                 return Ok(());
@@ -818,7 +739,6 @@ impl CefSurfaceProducer for LinuxCefProducer {
                     "the browser is not ready yet",
                 ));
             };
-            // The wire format goes straight through, unparsed.
             host.send_dev_tools_message(Some(json.as_bytes()));
             return Ok(());
         }
@@ -832,7 +752,6 @@ impl CefSurfaceProducer for LinuxCefProducer {
     fn poll_devtools_message(&mut self) -> Option<String> {
         #[cfg(feature = "cef-runtime")]
         {
-            // Subscribing here too, so a host that only listens still receives.
             let _ = self.ensure_devtools();
             return self.devtools.pop();
         }
@@ -865,7 +784,6 @@ impl CefSurfaceProducer for LinuxCefProducer {
     ) -> Result<(), WeldError> {
         #[cfg(feature = "cef-runtime")]
         {
-            // Deliberately not logged, here or anywhere.
             let Some(callback) = self.auth.take(id) else {
                 return Err(WeldError::PlatformUnsupported(
                     "no auth challenge is waiting on that id",
@@ -993,8 +911,6 @@ impl CefSurfaceProducer for LinuxCefProducer {
         if let Some(host) = self.browser.host() {
             let path_str: cef::CefString = path.to_string_lossy().as_ref().into();
             let mut callback = cef_backed::WeldPdfCallback::build(self.events.clone());
-            // Default settings: Chromium's own page size and margins, which is
-            // what a host that did not ask for anything else expects.
             let settings = cef::PdfPrintSettings::default();
             host.print_to_pdf(Some(&path_str), Some(&settings), Some(&mut callback));
             return Ok(());
@@ -1007,8 +923,6 @@ impl CefSurfaceProducer for LinuxCefProducer {
     fn print(&mut self) -> Result<(), WeldError> {
         #[cfg(feature = "cef-runtime")]
         {
-            // CEF on Linux has no print UI of its own, so accepting this
-            // without a host behind it would claim a print that cannot happen.
             if !self.prints.is_enabled() {
                 return Err(WeldError::PlatformUnsupported(
                     "Linux has no native print dialog: set \
@@ -1058,10 +972,6 @@ impl CefSurfaceProducer for LinuxCefProducer {
             self.next_snapshot_id = self.next_snapshot_id.checked_add(1).unwrap_or(1);
             self.snapshots.begin(id)?;
             let method: cef::CefString = "Page.captureScreenshot".into();
-            // `None` is meaningful: Page.captureScreenshot defaults to PNG.
-            // Ignore the immediate return: CEF documents it as meaningful only
-            // on the UI thread, and Windows intentionally runs that thread
-            // separately. The observer callback is the actual receipt.
             let _ = host.execute_dev_tools_method(id.cef_message_id(), Some(&method), None);
             return Ok(id);
         }
@@ -1127,8 +1037,6 @@ impl CefSurfaceProducer for LinuxCefProducer {
     fn send_mouse_input(&mut self, event: MouseEvent) -> Result<(), WeldError> {
         #[cfg(feature = "cef-runtime")]
         if let Some(host) = self.browser.host() {
-            // Hosts speak physical pixels; CEF wants DIP. Skipping this makes
-            // every click land at the wrong place on a scaled display.
             let (x, y) = self.metrics.lock().unwrap().point_to_dip(event.x, event.y);
             {
                 let m = self.metrics.lock().unwrap();
@@ -1269,7 +1177,6 @@ fn pending(op: &'static str) -> WeldError {
     ))
 }
 
-/// Encode `s` as a JSON string literal (double-quoted, backslash-escapes only).
 #[rustfmt::skip]
 fn escape_js_string(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 2);

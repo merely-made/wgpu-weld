@@ -1,11 +1,3 @@
-// Copyright 2026 Mark Alan Boykin
-// This Source Code Form is subject to the terms of the Mozilla Public
-// License, v. 2.0. If a copy of the MPL was not distributed with this
-// file, You can obtain one at https://mozilla.org/MPL/2.0/.
-// SPDX-License-Identifier: MPL-2.0
-
-//! Translation between welding's portable drag/touch types and CEF.
-
 use cef::{ImplBrowserHost, ImplDragData};
 
 use crate::{
@@ -121,10 +113,6 @@ pub(crate) fn finish_drag_source(
     host.drag_source_system_drag_ended();
 }
 
-/// Copy callback-scoped CEF drag data into welding-owned values before handing
-/// it to the host. Image data is intentionally not exposed yet: CEF offers it
-/// as a platform `CefImage`, while all of file/link/text/html survive a normal
-/// cross-toolkit OS drag unchanged.
 pub(crate) fn payload_from_cef(data: &cef::DragData) -> DragPayload {
     let mut payload = DragPayload::default();
 

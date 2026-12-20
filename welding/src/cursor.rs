@@ -1,15 +1,3 @@
-// Copyright 2026 Mark Alan Boykin
-// This Source Code Form is subject to the terms of the Mozilla Public
-// License, v. 2.0. If a copy of the MPL was not distributed with this
-// file, You can obtain one at https://mozilla.org/MPL/2.0/.
-// SPDX-License-Identifier: MPL-2.0
-
-//! Latest cursor shape reported by CEF.
-//!
-//! Under windowless rendering the host owns the pointer, so CEF can only ask
-//! for a shape and hope someone applies it. Ignore `OnCursorChange` and the
-//! page looks inert: no I-beam over text, no hand over links.
-
 use std::sync::Mutex;
 
 use crate::surface::CursorShape;
@@ -22,24 +10,15 @@ impl LatestCursor {
         *self.0.lock().unwrap() = Some(shape);
     }
 
-    /// Take the pending shape, if it changed since the last poll.
     pub(crate) fn take(&self) -> Option<CursorShape> {
         self.0.lock().unwrap().take()
     }
 }
 
-/// Map CEF's cursor type onto the shared vocabulary.
-///
-/// The two names that matter are crossed, which is exactly the sort of thing
-/// that gets miswired once and then looks "nearly right" forever: CEF's
-/// `POINTER` is the ordinary arrow, while `CursorShape::Pointer` is the CSS
-/// `pointer`, i.e. the link hand, which CEF calls `HAND`.
 #[cfg(feature = "cef-runtime")]
 pub(crate) fn from_cef(type_: cef::CursorType) -> CursorShape {
     use cef::CursorType as C;
 
-    // Written as comparisons rather than a match: CursorType is a newtype over
-    // a #[non_exhaustive] C enum, so its variants are associated consts.
     if type_ == C::POINTER {
         CursorShape::Default
     } else if type_ == C::HAND {
@@ -89,9 +68,6 @@ pub(crate) fn from_cef(type_: cef::CursorType) -> CursorShape {
     {
         CursorShape::ResizeNwSe
     } else if type_ == C::NONE {
-        // The shared vocabulary has no "hidden" shape. Named rather than
-        // silently mapped to Default, because a host that wants to honour it
-        // can, and one that does not at least sees the difference.
         CursorShape::Custom("none".into())
     } else {
         CursorShape::Custom("cef-other".into())
@@ -114,7 +90,6 @@ mod tests {
     #[cfg(feature = "cef-runtime")]
     #[test]
     fn the_crossed_pointer_names_map_the_right_way_round() {
-        // CEF POINTER is the arrow; CSS/scrying Pointer is the link hand.
         assert_eq!(from_cef(cef::CursorType::POINTER), CursorShape::Default);
         assert_eq!(from_cef(cef::CursorType::HAND), CursorShape::Pointer);
         assert_eq!(from_cef(cef::CursorType::IBEAM), CursorShape::Text);

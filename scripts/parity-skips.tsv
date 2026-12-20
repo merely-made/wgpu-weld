@@ -1,2 +1,1 @@
-# host (uname -s)-(uname -m)	case	reason
 Darwin-x86_64	popup	macOS 15 on Intel delivers no popup surface for a <select>

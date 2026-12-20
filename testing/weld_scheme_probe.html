@@ -4,8 +4,6 @@
 <style>body { font: 16px system-ui; margin: 2em }</style>
 <pre id="log"></pre>
 <script>
-// Served by the demo at weldapp://main/scheme. Every check is a round trip to
-// the host, and the title says whether all of them held.
 const text = async (url, init) => (await fetch(url, init)).text();
 const rejects = async (url) => { try { await fetch(url); return false } catch { return true } };
 const checks = {

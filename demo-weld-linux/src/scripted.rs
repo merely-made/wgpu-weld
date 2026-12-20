@@ -1,37 +1,3 @@
-// Copyright 2026 Mark Alan Boykin
-// This Source Code Form is subject to the terms of the Mozilla Public
-// License, v. 2.0. If a copy of the MPL was not distributed with this
-// file, You can obtain one at https://mozilla.org/MPL/2.0/.
-// SPDX-License-Identifier: MPL-2.0
-
-//! Unattended input: the gestures a machine nobody is sitting at cannot make.
-//!
-//! Chromium reveals parts of itself only in response to real input. A link
-//! does not navigate, a page does not scroll, and a key never reaches the DOM
-//! without one, so a headless parity run that skips input proves nothing about
-//! the input path. These drive the producer directly.
-//!
-//! - `WELD_CLICK_AT=x,y` clicks once, in physical pixels.
-//! - `WELD_WHEEL=dy` scrolls by `dy` after the click.
-//! - `WELD_KEY=c` types one character after that.
-//! - `WELD_CRASH_AFTER_SECS=n` navigates to `chrome://crash` to kill the
-//!   render process on purpose, so crash recovery can be exercised.
-//! - `WELD_RECOVER=1` recovers from that crash; see `recover_if_crashed`.
-//! - `WELD_IME=text` composes `text` through the IME path, then commits it.
-//! - `WELD_HIDE_CYCLE=1` hides the browser, then shows it again, which is how
-//!   `set_visible` gets checked: painting should stop while hidden.
-//! - `WELD_DEVTOOLS=1` exercises the safe native-DevTools refusal.
-//! - `WELD_RIGHT_CLICK_AT=x,y` right-clicks, to provoke a context menu.
-//! - `WELD_TOUCH_AT=x,y` sends one direct touch contact.
-//! - `WELD_DROP_FILE=absolute-path` drops a local file at `WELD_TOUCH_AT`
-//!   (or 10,10), proving the host-to-page drag route.
-//! - `WELD_PAGE_DRAG=x0,y0,x1,y1` starts a page-originated drag. Set
-//!   `WELD_FINISH_PAGE_DRAG=1` to finish it with a copy operation.
-//!
-//! Point them at a page that reports what it received (writing to
-//! `document.title` surfaces in the navigation events) and each one becomes a
-//! checkable claim rather than a hope.
-
 use std::{
     path::PathBuf,
     time::{Duration, Instant},
@@ -43,11 +9,8 @@ use welding::{
     NavigationEvent, ProcessTerminationStatus, TouchInput, TouchPhase,
 };
 
-/// Wait after the page is ready before acting: the first paint can land before
-/// the page's own scripts and layout have settled.
 const SETTLE: Duration = Duration::from_secs(3);
 
-/// Time between one gesture and the next, so their effects stay attributable.
 const GAP: Duration = Duration::from_secs(2);
 
 pub struct ScriptedInput {
@@ -62,9 +25,6 @@ pub struct ScriptedInput {
     touch_at: Option<(i32, i32)>,
     drop_file: Option<PathBuf>,
     page_drag: Option<(i32, i32, i32, i32)>,
-    /// When the page first became ready. Elapsed time, not a tick count: how
-    /// often a host redraws is its own business, and an accelerated producer
-    /// paints only on change, so ticks are not a clock.
     ready_at: Option<Instant>,
     stage: u32,
     crashed: bool,
@@ -125,7 +85,6 @@ impl ScriptedInput {
         }
     }
 
-    /// True when anything is scripted at all.
     pub fn armed(&self) -> bool {
         self.click_at.is_some()
             || self.wheel.is_some()
@@ -140,15 +99,11 @@ impl ScriptedInput {
             || self.page_drag.is_some()
     }
 
-    /// Call once per tick, with `ready` set once the page has painted. Fires at
-    /// most one gesture per call, in order.
     pub fn tick<P: CefSurfaceProducer + ?Sized>(&mut self, producer: &mut P, ready: bool) {
         if !ready || !self.armed() {
             return;
         }
         let started = *self.ready_at.get_or_insert_with(Instant::now);
-        // The crash keeps its own schedule, measured from ready rather than
-        // queued behind the gestures, so it can be asked for on its own.
         if let Some(after) = self.crash_after
             && started.elapsed() >= after
             && !self.crashed
@@ -185,8 +140,6 @@ impl ScriptedInput {
             "weld demo: scripted click at {x},{y} (scale {})",
             producer.scale_factor()
         );
-        // A window launched without activation never sees Focused(true), and
-        // CEF routes hover, cursor and key updates only to a focused browser.
         let _ = producer.move_focus(FocusDirection::Forward);
         for action in [
             MouseAction::Moved,
@@ -299,8 +252,6 @@ impl ScriptedInput {
     fn press<P: CefSurfaceProducer + ?Sized>(&self, producer: &mut P) {
         let Some(ch) = self.key else { return };
         eprintln!("weld demo: scripted key {ch:?}");
-        // Chromium wants a Windows virtual-key code on every platform. For an
-        // ASCII letter that is the uppercase codepoint.
         let vk = ch.to_ascii_uppercase() as i32;
         for kind in [
             KeyEventKind::RawKeyDown,
@@ -321,8 +272,6 @@ impl ScriptedInput {
         let Some(text) = self.ime.as_deref() else {
             return;
         };
-        // WELD_IME_MODE picks which half of the IME path runs, so a failure can
-        // be pinned to the composition or to the commit rather than to "IME".
         let mode = std::env::var("WELD_IME_MODE").unwrap_or_else(|_| "both".into());
         eprintln!("weld demo: IME composing {text:?} (mode {mode})");
         let end = text.chars().count() as u32;
@@ -398,11 +347,6 @@ impl ScriptedInput {
     }
 }
 
-/// `WELD_AUTH=user:pass` answers an auth challenge as it arrives.
-///
-/// Credentials come from the environment only because a machine nobody is
-/// sitting at cannot be asked; they are passed straight to the producer and
-/// never logged.
 pub fn answer_auth_if_challenged<P: CefSurfaceProducer + ?Sized>(
     producer: &mut P,
     event: &NavigationEvent,
@@ -431,7 +375,6 @@ pub fn answer_auth_if_challenged<P: CefSurfaceProducer + ?Sized>(
     }
 }
 
-/// `WELD_PERMISSIONS=grant|deny` answers a permission request as it arrives.
 pub fn answer_permission_if_asked<P: CefSurfaceProducer + ?Sized>(
     producer: &mut P,
     event: &NavigationEvent,
@@ -462,8 +405,6 @@ pub fn answer_permission_if_asked<P: CefSurfaceProducer + ?Sized>(
     }
 }
 
-/// Reports a page-originated drag and optionally ends the system drag when an
-/// unattended probe cannot hand the payload to a real toolkit drag loop.
 pub fn finish_page_drag_if_started<P: CefSurfaceProducer + ?Sized>(
     producer: &mut P,
     event: &NavigationEvent,
@@ -486,14 +427,6 @@ pub fn finish_page_drag_if_started<P: CefSurfaceProducer + ?Sized>(
     }
 }
 
-/// `WELD_RECOVER` sends the browser back to its starting page when the render
-/// process dies, which is the whole crash-recovery story in one place.
-///
-/// Back to the original URL rather than a reload, because the page that killed
-/// the renderer would just kill its replacement. And navigating is not enough
-/// on its own: painting is change-driven and the fresh renderer has nothing
-/// queued for this surface, so without `request_repaint` the host would
-/// present its pre-crash frame forever.
 pub fn recover_if_crashed<P: CefSurfaceProducer + ?Sized>(
     producer: &mut P,
     url: &str,
@@ -505,7 +438,6 @@ pub fn recover_if_crashed<P: CefSurfaceProducer + ?Sized>(
     if std::env::var("WELD_RECOVER").is_err() {
         return;
     }
-    // Not for OutOfMemory: retrying that only reaches it again, slower.
     if *status == ProcessTerminationStatus::OutOfMemory {
         eprintln!("weld demo: renderer died out of memory; not retrying");
         return;
@@ -519,7 +451,6 @@ pub fn recover_if_crashed<P: CefSurfaceProducer + ?Sized>(
     }
 }
 
-/// Answer a page's `ping:x` with `pong:x`, so one run covers both directions.
 pub fn answer_ping<P: CefSurfaceProducer + ?Sized>(producer: &mut P, message: &str) {
     if let Some(rest) = message.strip_prefix("ping:")
         && let Err(e) = producer.post_web_message(&format!("pong:{rest}"))

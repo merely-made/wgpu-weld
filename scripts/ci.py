@@ -1,4 +1,3 @@
-"""Check this release workspace on the current Windows, macOS, or Linux host."""
 import json
 import os
 from pathlib import Path
@@ -8,8 +7,6 @@ import sys
 
 
 CRATES_IO = "registry+https://github.com/rust-lang/crates.io-index"
-# Every clippy warning fails the gate except the two documentation lints and
-# the function-length lint, which the workspace reports as existing debt.
 CLIPPY_POLICY = ["--", "-D", "warnings", "-A", "clippy::missing_errors_doc",
                  "-A", "clippy::missing_panics_doc", "-A", "clippy::too_many_lines"]
 
@@ -24,7 +21,6 @@ def cargo(*args, capture=False):
 
 
 def graph(*selection, major="30"):
-    # Count active dependencies, not optional compatibility rows in Cargo.lock.
     tree = cargo("tree", *selection, "--prefix", "none", "--edges", "normal,build",
                  "--format", "{p}", capture=True)
     majors = set(re.findall(r"^wgpu v(\d+)\.", tree, re.MULTILINE))
@@ -65,7 +61,6 @@ def main():
             graph(*runtime, major=match[1])
             cargo("check", *runtime)
             cargo("clippy", "--all-targets", *runtime, *CLIPPY_POLICY)
-            # The support floor promised to consumers, on every row they can pick.
             cargo(f"+{msrv}", "check", "--lib", *runtime)
             cargo("test", "--lib", *runtime)
     graph("-p", demo)

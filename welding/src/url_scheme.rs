@@ -1,26 +1,3 @@
-// Copyright 2026 Mark Alan Boykin
-// This Source Code Form is subject to the terms of the Mozilla Public
-// License, v. 2.0. If a copy of the MPL was not distributed with this
-// file, You can obtain one at https://mozilla.org/MPL/2.0/.
-// SPDX-License-Identifier: MPL-2.0
-
-//! Custom URL schemes: the host serves `app://...` (or a virtual `https` host)
-//! from its own code.
-//!
-//! Two halves, because CEF splits them. A scheme's *name and rules* are
-//! process-global and must be identical in every CEF process, so they are
-//! declared once on [`CefRuntimeConfig::url_schemes`]; welding forwards them to
-//! the subprocesses, which need no extra setup. The *handler* belongs to one
-//! surface's request context, so it is a [`CefSurfaceConfig::url_scheme_routes`]
-//! entry and two surfaces can serve the same scheme differently.
-//!
-//! CEF calls a handler on a worker thread, never on its UI thread, so a handler
-//! may block or keep its [`UrlSchemeResponder`] and answer later from any
-//! thread. That is why this is a callback rather than a polled event.
-//!
-//! [`CefRuntimeConfig::url_schemes`]: crate::CefRuntimeConfig::url_schemes
-//! [`CefSurfaceConfig::url_scheme_routes`]: crate::CefSurfaceConfig::url_scheme_routes
-
 use std::{
     path::PathBuf,
     sync::{Arc, Mutex},
@@ -35,10 +12,8 @@ mod cef_handler;
 #[cfg(feature = "cef-runtime")]
 pub(crate) use cef_handler::WeldUrlSchemeFactory;
 
-/// Carries the declared schemes to CEF subprocesses.
 pub(crate) const SCHEMES_SWITCH: &str = "weld-url-schemes";
 
-/// Schemes Chromium already defines. Declaring one is refused.
 const BUILT_IN: &[&str] = &[
     "about",
     "blob",
@@ -58,30 +33,16 @@ const BUILT_IN: &[&str] = &[
     "wss",
 ];
 
-/// Declares one custom scheme and how Chromium should treat it.
-///
-/// [`Self::new`] gives the rules most app schemes want: `app://host/path` URLs
-/// with a real origin, treated as secure, usable from `fetch` and subject to
-/// CORS and CSP. The fields that loosen or tighten that are off.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct UrlScheme {
-    /// Lowercase scheme name, without `://`.
     pub name: String,
-    /// URLs parse as `scheme://host/path` and have a `scheme://host` origin.
     pub standard: bool,
-    /// A secure context, like `https`.
     pub secure: bool,
-    /// May be the target of CORS requests.
     pub cors_enabled: bool,
-    /// Usable with the Fetch API.
     pub fetch_enabled: bool,
-    /// The same restrictions as `file:`; ordinary pages cannot link to it.
     pub local: bool,
-    /// Only content of the same scheme may link to or embed it.
     pub display_isolated: bool,
-    /// Bypasses Content-Security-Policy checks. Leave off unless every page
-    /// that can load the scheme is trusted.
     pub csp_bypassing: bool,
 }
 
@@ -99,7 +60,6 @@ impl UrlScheme {
         }
     }
 
-    /// `cef_scheme_options_t`, read off `include/internal/cef_types.h`.
     pub(crate) fn options(&self) -> i32 {
         [
             self.standard,
@@ -131,8 +91,6 @@ impl UrlScheme {
     }
 }
 
-/// RFC 3986 scheme syntax, lowercase only: Chromium canonicalises schemes to
-/// lowercase, so an uppercase declaration would never match a request.
 fn valid_name(name: &str) -> bool {
     name.starts_with(|c: char| c.is_ascii_lowercase())
         && name
@@ -140,7 +98,6 @@ fn valid_name(name: &str) -> bool {
             .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'+' | b'-' | b'.'))
 }
 
-/// Check a runtime's declarations before CEF, which only reports a bare false.
 pub(crate) fn validate(schemes: &[UrlScheme]) -> Result<(), WeldError> {
     for (index, scheme) in schemes.iter().enumerate() {
         let name = scheme.name.as_str();
@@ -158,7 +115,6 @@ pub(crate) fn validate(schemes: &[UrlScheme]) -> Result<(), WeldError> {
     Ok(())
 }
 
-/// `app:89,other:8`. Names cannot contain the separators, see [`valid_name`].
 pub(crate) fn to_switch(schemes: &[UrlScheme]) -> String {
     let entries: Vec<_> = schemes
         .iter()
@@ -167,7 +123,6 @@ pub(crate) fn to_switch(schemes: &[UrlScheme]) -> String {
     entries.join(",")
 }
 
-/// Read the declarations back out of a subprocess's own command line.
 pub(crate) fn from_args(args: impl Iterator<Item = String>) -> Vec<UrlScheme> {
     let prefix = format!("--{SCHEMES_SWITCH}=");
     args.filter_map(|arg| arg.strip_prefix(&prefix).map(str::to_owned))
@@ -179,21 +134,14 @@ pub(crate) fn from_args(args: impl Iterator<Item = String>) -> Vec<UrlScheme> {
         .collect()
 }
 
-/// Sends one surface's requests for a scheme to a handler.
 #[derive(Clone, Debug)]
 pub struct UrlSchemeRoute {
-    /// A scheme declared in [`CefRuntimeConfig::url_schemes`], or `http` /
-    /// `https`, which must name a `host`.
-    ///
-    /// [`CefRuntimeConfig::url_schemes`]: crate::CefRuntimeConfig::url_schemes
     pub scheme: String,
-    /// Serve only this host; `None` serves every host under the scheme.
     pub host: Option<String>,
     pub handler: UrlSchemeHandler,
 }
 
 impl UrlSchemeRoute {
-    /// Serve a whole custom scheme.
     pub fn new(scheme: impl Into<String>, handler: UrlSchemeHandler) -> Self {
         Self {
             scheme: scheme.into(),
@@ -202,7 +150,6 @@ impl UrlSchemeRoute {
         }
     }
 
-    /// Serve `https://{host}/...` without touching the network.
     pub fn virtual_host(host: impl Into<String>, handler: UrlSchemeHandler) -> Self {
         Self {
             scheme: "https".into(),
@@ -231,22 +178,16 @@ impl UrlSchemeRoute {
 
 type HandlerFn = dyn Fn(UrlSchemeRequest, UrlSchemeResponder) + Send + Sync;
 
-/// Host code that answers requests for a route.
-///
-/// Called on a CEF worker thread, possibly several at once. A handler that
-/// panics or drops its responder fails that one request.
 #[derive(Clone)]
 pub struct UrlSchemeHandler(Arc<HandlerFn>);
 
 impl UrlSchemeHandler {
-    /// Answer through the responder, now or later, from any thread.
     pub fn new(
         handler: impl Fn(UrlSchemeRequest, UrlSchemeResponder) + Send + Sync + 'static,
     ) -> Self {
         Self(Arc::new(handler))
     }
 
-    /// Answer by returning the response.
     pub fn from_fn(
         handler: impl Fn(&UrlSchemeRequest) -> UrlSchemeResponse + Send + Sync + 'static,
     ) -> Self {
@@ -264,11 +205,6 @@ impl std::fmt::Debug for UrlSchemeHandler {
     }
 }
 
-/// One request for a routed URL.
-///
-/// Any page the surface loads can request a custom scheme unless it is
-/// `display_isolated`. CORS stops a foreign page from *reading* the reply, not
-/// from sending the request, so check the `Origin` header before acting on one.
 #[derive(Clone, Debug, Default)]
 #[non_exhaustive]
 pub struct UrlSchemeRequest {
@@ -279,7 +215,6 @@ pub struct UrlSchemeRequest {
 }
 
 impl UrlSchemeRequest {
-    /// The first header called `name`, ignoring case.
     pub fn header(&self, name: &str) -> Option<&str> {
         self.headers
             .iter()
@@ -288,34 +223,23 @@ impl UrlSchemeRequest {
     }
 }
 
-/// A piece of a request body, in order.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum UrlSchemeBodyPart {
     Bytes(Vec<u8>),
-    /// A file the page is uploading, which Chromium names rather than reads.
     File(PathBuf),
 }
 
-/// The reply to a [`UrlSchemeRequest`].
-///
-/// A `200` to a request with a single byte `Range` is narrowed to a `206`, so
-/// media can seek when a handler only ever returns whole bodies. A handler that
-/// answers ranges itself returns its own `206`, which is passed through.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct UrlSchemeResponse {
     pub status: u16,
-    /// The content type, with an optional `; charset=`.
     pub mime_type: String,
-    /// Extra headers. `Content-Type` and `Content-Length` are set from
-    /// `mime_type` and `body`.
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
 }
 
 impl UrlSchemeResponse {
-    /// A `200` with this body.
     pub fn new(mime_type: impl Into<String>, body: impl Into<Vec<u8>>) -> Self {
         Self {
             status: 200,
@@ -325,7 +249,6 @@ impl UrlSchemeResponse {
         }
     }
 
-    /// An empty reply with this status.
     pub fn status(status: u16) -> Self {
         Self::new("text/plain", Vec::new()).with_status(status)
     }
@@ -340,7 +263,6 @@ impl UrlSchemeResponse {
         self
     }
 
-    /// `text/html; charset=utf-8` as CEF wants it, in two pieces.
     fn mime_and_charset(&self) -> (&str, &str) {
         let (mime, parameters) = self
             .mime_type
@@ -354,9 +276,6 @@ impl UrlSchemeResponse {
         (mime.trim(), charset)
     }
 
-    /// The headers CEF should send. One with a malformed name is dropped and a
-    /// line break in a value becomes a space, so a value taken from a page
-    /// cannot add headers of its own.
     fn safe_headers(&self) -> impl Iterator<Item = (&str, String)> {
         self.headers.iter().filter_map(|(name, value)| {
             let valid = !name.is_empty()
@@ -372,21 +291,16 @@ impl UrlSchemeResponse {
     }
 }
 
-/// Answers one request. Dropping it unanswered fails the request, which the
-/// page sees as a network error.
 #[derive(Debug)]
 pub struct UrlSchemeResponder {
     exchange: Arc<Exchange>,
 }
 
 impl UrlSchemeResponder {
-    /// Send the reply. Ignored if the page has gone away meanwhile.
     pub fn respond(self, response: UrlSchemeResponse) {
         self.exchange.settle(Some(response));
     }
 
-    /// Whether Chromium has given up on the request, for handlers whose work is
-    /// worth abandoning.
     pub fn is_cancelled(&self) -> bool {
         crate::callback_lock(&self.exchange.0).cancelled
     }
@@ -394,22 +308,18 @@ impl UrlSchemeResponder {
 
 impl Drop for UrlSchemeResponder {
     fn drop(&mut self) {
-        // After `respond` this finds the exchange settled and does nothing.
         self.exchange.settle(None);
     }
 }
 
-/// Resumes a request CEF is holding; the argument says whether it was answered.
 type Wake = Box<dyn FnOnce(bool) + Send>;
 
-/// State shared by a responder and the CEF handler reading from it.
 #[derive(Default)]
 struct Exchange(Mutex<ExchangeState>);
 
 #[derive(Default)]
 struct ExchangeState {
     range: Option<String>,
-    /// `Some(None)` is a refusal.
     outcome: Option<Option<UrlSchemeResponse>>,
     waiting: Option<Wake>,
     cancelled: bool,
@@ -422,7 +332,6 @@ impl std::fmt::Debug for Exchange {
     }
 }
 
-/// What to tell CEF straight after the handler returned.
 #[derive(Debug, PartialEq, Eq)]
 enum Opened {
     Answered,
@@ -431,7 +340,6 @@ enum Opened {
 }
 
 impl Exchange {
-    /// Remember the requested range, if this is a request one applies to.
     fn begin(&self, request: &UrlSchemeRequest) {
         if request.method.eq_ignore_ascii_case("GET") {
             crate::callback_lock(&self.0).range = request.header("range").map(str::to_owned);
@@ -449,15 +357,11 @@ impl Exchange {
             state.outcome = Some(response.map(|r| range::apply(range.as_deref(), r)));
             state.waiting.take().map(|wake| (wake, answered))
         };
-        // Outside the lock: CEF may call straight back into the exchange.
         if let Some((wake, answered)) = wake {
             wake(answered);
         }
     }
 
-    /// Take the answer if there already is one, otherwise leave `wake` behind.
-    /// One lock covers both, so an answer from another thread cannot fall
-    /// between the check and the wait.
     fn open(&self, wake: impl FnOnce() -> Option<Wake>) -> Opened {
         let mut state = crate::callback_lock(&self.0);
         match state.outcome {
@@ -479,7 +383,6 @@ impl Exchange {
             state.cancelled = true;
             (state.outcome.take(), state.waiting.take())
         };
-        // The wake releases a CEF callback, which must not run under the lock.
         drop(dropped);
     }
 
@@ -488,7 +391,6 @@ impl Exchange {
         state.outcome.as_ref()?.as_ref().map(f)
     }
 
-    /// Copy the next part of the body, returning how much. Zero is the end.
     fn read(&self, out: &mut [u8]) -> usize {
         let mut state = crate::callback_lock(&self.0);
         let Some(Some(response)) = &state.outcome else {

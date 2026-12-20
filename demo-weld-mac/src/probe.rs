@@ -1,19 +1,3 @@
-// Copyright 2026 Mark Alan Boykin
-// This Source Code Form is subject to the terms of the Mozilla Public
-// License, v. 2.0. If a copy of the MPL was not distributed with this
-// file, You can obtain one at https://mozilla.org/MPL/2.0/.
-// SPDX-License-Identifier: MPL-2.0
-
-//! Reads a small center sample of the imported texture back to the CPU.
-//!
-//! This demo's whole reason to exist is proving that `import_metal` produces a
-//! wgpu texture actually backed by CEF's IOSurface. A window on a screen nobody
-//! is watching proves nothing, and "it did not crash" proves nearly as little.
-//! Sampling real pixels does: if CEF painted example.com, the sample is not
-//! uniformly zero.
-
-/// 64 * 4 bytes = 256 bytes per row, which is exactly
-/// `COPY_BYTES_PER_ROW_ALIGNMENT`, so no padded-row handling is needed.
 const SIDE: u32 = 64;
 
 #[derive(Clone)]
@@ -80,8 +64,6 @@ pub fn sample(
     sample_impl(device, queue, texture, false)
 }
 
-/// Read every pixel. Used only by the explicit tearing qualification, not the
-/// producer hot path.
 pub fn sample_full(
     device: &wgpu::Device,
     queue: &wgpu::Queue,

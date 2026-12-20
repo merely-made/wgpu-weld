@@ -1,26 +1,15 @@
-// Copyright 2026 Mark Alan Boykin
-// This Source Code Form is subject to the terms of the Mozilla Public
-// License, v. 2.0. If a copy of the MPL was not distributed with this
-// file, You can obtain one at https://mozilla.org/MPL/2.0/.
-// SPDX-License-Identifier: MPL-2.0
-
 use crate::surface::{
     EventModifiers, FocusDirection, KeyEvent, KeyEventKind, MouseAction, MouseButton, MouseEvent,
 };
-/// CEF input translation: weld surface types → cef BrowserHost send methods.
-///
-/// Only compiled under `cef-runtime`. All functions take `&cef::BrowserHost`
-/// (the cef crate's methods are `&self`, not `&mut self`).
 use cef::ImplBrowserHost;
 
-// CEF event-flag bitmasks — stable ABI values from cef_event_flags_t.
 const EVENTFLAG_SHIFT_DOWN: u32 = 1 << 1;
 const EVENTFLAG_CONTROL_DOWN: u32 = 1 << 2;
 const EVENTFLAG_ALT_DOWN: u32 = 1 << 3;
 const EVENTFLAG_LEFT_MOUSE_BUTTON: u32 = 1 << 4;
 const EVENTFLAG_MIDDLE_MOUSE_BUTTON: u32 = 1 << 5;
 const EVENTFLAG_RIGHT_MOUSE_BUTTON: u32 = 1 << 6;
-const EVENTFLAG_COMMAND_DOWN: u32 = 1 << 7; // macOS Cmd / Windows Meta
+const EVENTFLAG_COMMAND_DOWN: u32 = 1 << 7;
 
 fn modifiers(m: EventModifiers) -> u32 {
     let mut f = 0u32;
@@ -100,8 +89,6 @@ pub fn send_key(host: &cef::BrowserHost, ev: &KeyEvent) {
     host.send_key_event(Some(&cef_ev));
 }
 
-/// Give input focus to the browser. Direction is unused by CEF's `set_focus`;
-/// use `send_keyboard_input` with Tab/Shift-Tab for in-page focus cycling.
 pub fn set_focus(host: &cef::BrowserHost, _direction: FocusDirection) {
     host.set_focus(1);
 }
