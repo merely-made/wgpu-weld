@@ -159,6 +159,8 @@ mod popup_browser;
 )]
 mod print;
 #[cfg_attr(not(feature = "cef-runtime"), allow(dead_code))]
+mod request_filter;
+#[cfg_attr(not(feature = "cef-runtime"), allow(dead_code))]
 mod url_scheme;
 #[cfg_attr(not(feature = "cef-runtime"), allow(dead_code))]
 mod view;
@@ -209,6 +211,7 @@ pub use popup_browser::{
     PopupPolicy, PopupRequest,
 };
 pub use print::{PrintId, PrintLayout, PrintPaper};
+pub use request_filter::{PageRequest, RequestDecision, RequestFilter, RequestKind};
 #[cfg(all(feature = "cef-runtime", target_os = "windows"))]
 pub use runtime::CefWindowsSandboxContext;
 pub use runtime::{CefLogSeverity, CefRuntime, CefRuntimeConfig, CefSandboxMode};

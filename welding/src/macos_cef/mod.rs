@@ -194,9 +194,8 @@ impl MacosCefProducer {
         #[cfg(feature = "cef-runtime")]
         {
             let ready = Arc::new(AtomicBool::new(false));
-            let mut handler = crate::profile::ReadyHandler::new(ready.clone());
             let context =
-                crate::profile::create_with_handler(runtime, &config.surface, Some(&mut handler))?;
+                crate::profile::create_noting(runtime, &config.surface, Some(ready.clone()))?;
             return Ok(PreparedMacosCefProfile {
                 context,
                 ready,
@@ -334,8 +333,12 @@ impl MacosCefProducer {
             popups.clone(),
             created.clone(),
         );
-        let request_handler =
-            cef_backed::WeldRequestHandler::build(events.clone(), auth.clone(), scripts.clone());
+        let request_handler = cef_backed::WeldRequestHandler::build(
+            events.clone(),
+            auth.clone(),
+            scripts.clone(),
+            config.request_filter.clone(),
+        );
         downloads.set_dir(config.download_dir.clone());
         let download_handler =
             cef_backed::WeldDownloadHandler::build(events.clone(), downloads.clone());

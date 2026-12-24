@@ -290,6 +290,11 @@ Each lands with its probe field and pin test.
   `macos_cef/cef_backed.rs:363`) and reports `NewWindowRequested`. Done when Q3
   is decided and the policy is a `CefSurfaceConfig` field with the current
   behaviour as default.
+- **Request filter (landed 2026-12-24).** A host with filter lists had no way
+  to stop a request. `CefSurfaceConfig::request_filter` puts each one to the
+  host before it leaves, through CEF's resource request handler: the client's
+  for a view and its popups, the request context's for requests without a
+  browser. Left: web sockets, for which CEF calls neither handler.
 - **Composited single-texture popup mode (deferred).** The separate-surface
   `acquire_popup` is the zero-copy API; compositing needs a third Weld-owned
   texture and two copies per frame. Done when a consuming host asks for it (Q4)
@@ -545,3 +550,9 @@ transfer. The host owns the directory, page and presentation.
   gained `scheme` and five `pop-*` cases, driven by `demo-shared/host_surfaces.rs`.
   Left in P11: `parent_window`, and the composited popup mode, which waits for
   a host to ask (Q4).
+- 2026-12-24: P11's request filter landed in `welding/src/request_filter.rs`,
+  shared by all three producers. `cargo test -p welding --features cef-runtime
+  --test cef_request_filter -- --ignored` runs it against a small site of its
+  own; it passed on Linux (T-PC) and Windows (O-PC), both without a window.
+  macOS compiles and has not run it. The probe gained `request_filter`,
+  `Partial` for the missing web sockets, pinned.

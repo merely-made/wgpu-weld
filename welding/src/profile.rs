@@ -1,24 +1,39 @@
-#[cfg(any(target_os = "macos", target_os = "linux"))]
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
 
-use cef::ImplRequestContext;
-#[cfg(any(target_os = "macos", target_os = "linux"))]
 use cef::{
-    ImplRequestContextHandler, RequestContextHandler, WrapRequestContextHandler, rc::Rc as _,
+    ImplRequestContext, ImplRequestContextHandler, RequestContextHandler,
+    WrapRequestContextHandler, rc::Rc as _,
 };
 
 use crate::{WeldError, runtime::CefRuntime, surface::CefSurfaceConfig};
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
 cef::wrap_request_context_handler! {
-    pub(crate) struct ReadyHandler { ready: Arc<AtomicBool> }
+    struct ProfileHandler {
+        ready: Arc<AtomicBool>,
+        filter: Option<crate::RequestFilter>,
+    }
 
     impl RequestContextHandler {
         fn on_request_context_initialized(&self, _request_context: Option<&mut cef::RequestContext>) {
             self.ready.store(true, Ordering::Release);
+        }
+
+        fn resource_request_handler(
+            &self,
+            _browser: Option<&mut cef::Browser>,
+            _frame: Option<&mut cef::Frame>,
+            _request: Option<&mut cef::Request>,
+            _is_navigation: ::std::os::raw::c_int,
+            _is_download: ::std::os::raw::c_int,
+            request_initiator: Option<&cef::CefString>,
+            _disable_default_handling: Option<&mut ::std::os::raw::c_int>,
+        ) -> Option<cef::ResourceRequestHandler> {
+            crate::callback_boundary(|| {
+                crate::request_filter::handler(self.filter.as_ref(), request_initiator)
+            })
         }
     }
 }
@@ -32,8 +47,7 @@ pub(crate) fn create_ready(
     config: &CefSurfaceConfig,
 ) -> Result<cef::RequestContext, WeldError> {
     let ready = Arc::new(AtomicBool::new(false));
-    let mut handler = ReadyHandler::new(ready.clone());
-    let context = create_with_handler(runtime, config, Some(&mut handler))?;
+    let context = create_noting(runtime, config, Some(ready.clone()))?;
     let started = std::time::Instant::now();
     runtime.do_message_loop_work();
     while !ready.load(Ordering::Acquire) {
@@ -53,13 +67,13 @@ pub(crate) fn create(
     runtime: &CefRuntime,
     config: &CefSurfaceConfig,
 ) -> Result<cef::RequestContext, WeldError> {
-    create_with_handler(runtime, config, None)
+    create_noting(runtime, config, None)
 }
 
-pub(crate) fn create_with_handler(
+pub(crate) fn create_noting(
     runtime: &CefRuntime,
     config: &CefSurfaceConfig,
-    handler: Option<&mut cef::RequestContextHandler>,
+    ready: Option<Arc<AtomicBool>>,
 ) -> Result<cef::RequestContext, WeldError> {
     for route in &config.url_scheme_routes {
         route.validate(&runtime.config().url_schemes)?;
@@ -100,8 +114,11 @@ pub(crate) fn create_with_handler(
         settings.persist_session_cookies = 1;
     }
 
-    let context =
-        cef::request_context_create_context(Some(&settings), handler).ok_or_else(|| {
+    let filter = config.request_filter.clone();
+    let mut handler = (ready.is_some() || filter.is_some())
+        .then(|| ProfileHandler::new(ready.unwrap_or_default(), filter));
+    let context = cef::request_context_create_context(Some(&settings), handler.as_mut())
+        .ok_or_else(|| {
             WeldError::SurfaceCreation("cef_request_context_create_context returned None".into())
         })?;
     for route in &config.url_scheme_routes {

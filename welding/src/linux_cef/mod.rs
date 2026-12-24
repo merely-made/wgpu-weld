@@ -218,8 +218,12 @@ impl LinuxCefProducer {
             popups.clone(),
             created.clone(),
         );
-        let request_handler =
-            cef_backed::WeldRequestHandler::build(events.clone(), auth.clone(), scripts.clone());
+        let request_handler = cef_backed::WeldRequestHandler::build(
+            events.clone(),
+            auth.clone(),
+            scripts.clone(),
+            config.request_filter.clone(),
+        );
         downloads.set_dir(config.download_dir.clone());
         let download_handler =
             cef_backed::WeldDownloadHandler::build(events.clone(), downloads.clone());

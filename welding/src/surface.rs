@@ -174,6 +174,7 @@ pub struct CefSurfaceCapabilities {
     pub touch: BrowserFeatureStatus,
     pub png_snapshot: BrowserFeatureStatus,
     pub profile_isolation: BrowserFeatureStatus,
+    pub request_filter: BrowserFeatureStatus,
 }
 
 pub(crate) const CEF_OSR_DEVTOOLS_REASON: &str = "DevTools windows are disabled for windowless CEF: CEF 151 crashes Windows/Linux; macOS remains refused after its CEF 148 crash";
@@ -235,6 +236,7 @@ impl CefSurfaceCapabilities {
                 touch: unavailable,
                 png_snapshot: unavailable,
                 profile_isolation: unavailable,
+                request_filter: unavailable,
             };
         }
 
@@ -276,6 +278,9 @@ impl CefSurfaceCapabilities {
             touch: BrowserFeatureStatus::Supported,
             png_snapshot: BrowserFeatureStatus::Supported,
             profile_isolation: BrowserFeatureStatus::Supported,
+            request_filter: BrowserFeatureStatus::Partial(
+                "CEF opens web sockets without asking the host",
+            ),
         }
     }
 }
@@ -315,6 +320,7 @@ mod capability_tests {
                 caps.touch,
                 caps.png_snapshot,
                 caps.profile_isolation,
+                caps.request_filter,
             ];
             assert_eq!(caps.preferred_mode, CefSurfaceMode::Unsupported);
             assert!(!caps.accelerated_paint_available);
@@ -383,6 +389,10 @@ mod capability_tests {
 
         assert_eq!(caps.popups, BrowserFeatureStatus::Supported);
         assert_eq!(caps.url_schemes, BrowserFeatureStatus::Supported);
+        assert!(matches!(
+            caps.request_filter,
+            BrowserFeatureStatus::Partial(_)
+        ));
     }
 
     #[test]
@@ -478,6 +488,7 @@ pub struct CefSurfaceConfig {
     pub download_dir: Option<std::path::PathBuf>,
     pub popup_policy: crate::PopupPolicy,
     pub url_scheme_routes: Vec<crate::UrlSchemeRoute>,
+    pub request_filter: Option<crate::RequestFilter>,
     pub scale_factor: f32,
 }
 
@@ -497,6 +508,7 @@ impl Default for CefSurfaceConfig {
             download_dir: None,
             popup_policy: crate::PopupPolicy::default(),
             url_scheme_routes: Vec::new(),
+            request_filter: None,
             scale_factor: 1.0,
         }
     }
