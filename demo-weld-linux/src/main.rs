@@ -1,65 +1,3 @@
-// Copyright 2026 Mark Alan Boykin
-// This Source Code Form is subject to the terms of the Mozilla Public
-// License, v. 2.0. If a copy of the MPL was not distributed with this
-// file, You can obtain one at https://mozilla.org/MPL/2.0/.
-// SPDX-License-Identifier: MPL-2.0
-
-//! Linux demo: CEF accelerated OSR → wgpu surface via `welding` (DMABUF → Vulkan).
-//!
-//! # Running
-//!
-//! ```text
-//! cargo run -p demo-weld-linux
-//! ```
-//!
-//! CEF's build downloads the matching runtime. On AMD RADV the producer may
-//! omit the memory layout. Weld asks the driver to copy that image rather
-//! than interpreting a tiled buffer as linear. Set `WELD_FRAME_TRANSFER` to
-//! `gpu-only` or `cpu-only` to require one path.
-//!
-//! # Deterministic pixel validation
-//!
-//! `WELD_PIXEL_FIXTURE=1` loads an embedded, animated dodger-blue page. With
-//! `WELD_EXIT_AFTER_FRAMES`, the demo checks the full page except its one
-//! animated corner pixel (in CSS pixels). A mismatch
-//! makes the process fail. `WELD_TEXTURE_DUMP=<path.ppm>` still writes the
-//! whole imported texture for diagnosis:
-//! `WELD_TEAR_FIXTURE=1` instead animates a full-window black/white fill and
-//! reads every imported frame in full; mixed pixels or a sequence that never
-//! changes color fail the tearing check.
-//!
-//! ```text
-//! WELD_TEXTURE_DUMP=/tmp/imported.ppm WELD_EXIT_AFTER_FRAMES=2 cargo run -p demo-weld-linux
-//! magick /tmp/imported.ppm /tmp/imported.png
-//! ```
-//!
-//! Ask for at least 2 frames. The first accelerated paint lands before the page
-//! does, so probing it reports a partial corner that looks exactly like a
-//! tiling bug: on example.com frame 1 gave 12160/16384 bytes non-zero starting
-//! with black, and frame 2 gave 16384/16384 starting with `[238,238,238,255]`,
-//! which is `#EEEEEE`, the real background.
-//!
-//! # When the window looks wrong but the texture is right
-//!
-//! `WELD_PRESENT_DUMP=<path.ppm>` copies the **swapchain** out just before
-//! presenting, once, after `WELD_PRESENT_DUMP_AFTER_SECS` (default 8). It
-//! needs `COPY_SRC` on the surface, which is requested only when the variable
-//! is set.
-//!
-//! Keep the three instruments distinct, because they answer different
-//! questions and confusing them wastes hours:
-//!
-//! | instrument | answers |
-//! | --- | --- |
-//! | `WELD_TEXTURE_DUMP` | what CEF handed over |
-//! | `WELD_PRESENT_DUMP` | what this application drew |
-//! | a screen capture | what the compositor chose to show |
-//!
-//! On a Wayland session the third is not measurable over SSH at all:
-//! `ffmpeg -f x11grab -i :0.0` returns black whatever is on screen, because
-//! Wayland surfaces are not in the X root window. Put a known-visible window
-//! up as a positive control before believing any such capture.
-
 use std::{
     sync::Arc,
     time::{Duration, Instant},
@@ -101,8 +39,6 @@ const TEAR_FIXTURE_URL: &str = concat!(
 );
 const PIXEL_TOLERANCE: u8 = 8;
 
-// ── App state ─────────────────────────────────────────────────────────────────
-
 struct DemoApp {
     cef_runtime: Option<CefRuntime>,
     state: Option<DemoState>,
@@ -125,34 +61,22 @@ struct DemoState {
     tear_failures: u32,
     tear_color_changes: u32,
     tear_last_color: Option<[u8; 4]>,
-    /// Where a crashed renderer is sent back to.
     recover_url: String,
     battery_started: bool,
     ticks: u32,
     cdp_ticks: u32,
     snapshot_requested: bool,
     snapshot_path: Option<std::path::PathBuf>,
-    /// `WELD_PRESENT_DUMP=<path.ppm>`: copy the swapchain out just before
-    /// presenting it, once, after `present_dump_at`.
-    ///
-    /// This answers a question neither of the other instruments can. The
-    /// texture dump shows what CEF handed over, and a screen capture shows
-    /// what the compositor chose to show, which on Xwayland is a black root
-    /// window whatever is really on screen. This shows what the render pass
-    /// actually produced, and needs nobody's cooperation.
     present_dump: Option<std::path::PathBuf>,
     present_dump_at: Instant,
     import_errors: u64,
     scripted: scripted::ScriptedInput,
-    /// Cached popup widget surface, held across frames because CEF only
-    /// repaints it on change and dropped when `popup_rect` goes to `None`.
     popup: Option<PopupSurface>,
     popup_surfaces: host_surfaces::PopupSurfaces<LinuxCefProducer>,
     cursor: (f32, f32),
     mods: EventModifiers,
     focus_pending: bool,
     focus_attempted: bool,
-    // Drop browser, frame and popup references before CefShutdown.
     cef_runtime: CefRuntime,
 }
 
@@ -166,8 +90,6 @@ impl DemoApp {
         }
     }
 }
-
-// ── ApplicationHandler ────────────────────────────────────────────────────────
 
 impl ApplicationHandler for DemoApp {
     fn resumed(&mut self, el: &ActiveEventLoop) {
@@ -185,10 +107,6 @@ impl ApplicationHandler for DemoApp {
 
         let transfer = frame_transfer();
         let host = pollster::block_on(async {
-            // Force the Vulkan backend: the DMABUF import path requires
-            // wgpu's Vulkan HAL. Mesa's Vulkan ICD covers Intel / AMD;
-            // NVIDIA's proprietary driver is known not to work with the
-            // CEF DMABUF path.
             let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
                 backends: wgpu::Backends::VULKAN,
                 ..wgpu::InstanceDescriptor::new_without_display_handle()
@@ -199,15 +117,10 @@ impl ApplicationHandler for DemoApp {
                     power_preference: wgpu::PowerPreference::HighPerformance,
                     compatible_surface: Some(&surface),
                     force_fallback_adapter: false,
-                    // wgpu 30 limit bucketing, off to keep the adapter's real limits.
                     apply_limit_buckets: false,
                 })
                 .await
                 .expect("no suitable wgpu Vulkan adapter");
-            // Welding needs both the external-memory stack and
-            // VK_EXT_queue_family_foreign. Ask wgpu for the public feature,
-            // then let Graft construct the same unified device with its
-            // complete native extension set.
             let dmabuf_import = adapter.features() & wgpu::Features::VULKAN_EXTERNAL_MEMORY_DMA_BUF;
             log::info!(
                 "adapter DMA-BUF import feature: {}",
@@ -238,10 +151,6 @@ impl ApplicationHandler for DemoApp {
                 .find(|f| f.is_srgb())
                 .unwrap_or(caps.formats[0]);
             let sz = window.inner_size();
-            // WELD_PRESENT_DUMP needs to copy the swapchain image out, which
-            // needs COPY_SRC on it. Only ask when the dump is wanted, and only
-            // when the surface offers it, so the ordinary path configures
-            // exactly as it always did.
             let mut usage = wgpu::TextureUsages::RENDER_ATTACHMENT;
             if std::env::var_os("WELD_PRESENT_DUMP").is_some() {
                 if caps.usages.contains(wgpu::TextureUsages::COPY_SRC) {
@@ -259,7 +168,6 @@ impl ApplicationHandler for DemoApp {
                 width: sz.width.max(1),
                 height: sz.height.max(1),
                 present_mode: wgpu::PresentMode::AutoVsync,
-                // wgpu 30 made surface color space explicit; Auto keeps pre-30 behavior.
                 color_space: wgpu::SurfaceColorSpace::Auto,
                 alpha_mode: wgpu::CompositeAlphaMode::Auto,
                 view_formats: vec![],
@@ -285,8 +193,6 @@ impl ApplicationHandler for DemoApp {
 
         let cef_runtime = self.cef_runtime.take().unwrap();
         let win_size = window.inner_size();
-        // WELD_SCALE forces a scale factor regardless of the display, which is
-        // how the HiDPI path gets exercised on a 1x screen.
         let scale = forced_scale().unwrap_or_else(|| window.scale_factor());
         log::info!(
             "creating CEF browser ({}x{})",
@@ -300,26 +206,14 @@ impl ApplicationHandler for DemoApp {
                 surface: CefSurfaceConfig {
                     initial_url: url.clone(),
                     initial_size: win_size,
-                    // Physical size plus the display scale: CEF lays out at
-                    // size/scale CSS pixels and paints the full physical size.
                     scale_factor: scale as f32,
                     background_color: env_background(),
-                    // WELD_DOWNLOAD_DIR=path accepts downloads into that
-                    // directory; unset refuses them, which is the default.
                     download_dir: std::env::var("WELD_DOWNLOAD_DIR").ok().map(Into::into),
-                    // WELD_PROFILE must be an absolute subdirectory of
-                    // WELD_CACHE_ROOT, which CEF uses as the root cache.
                     user_data_dir: std::env::var_os("WELD_PROFILE").map(Into::into),
                     devtools_protocol: std::env::var("WELD_CDP").is_ok(),
-                    // WELD_PAGE_MESSAGES=1 gives pages window.ipc.postMessage.
                     page_messages: std::env::var("WELD_PAGE_MESSAGES").is_ok(),
-                    // WELD_AUTH=user:pass answers auth challenges; unset
-                    // declines them, which is the default.
                     handle_auth_challenges: std::env::var("WELD_AUTH").is_ok(),
-                    // WELD_PERMISSIONS=grant|deny answers permission requests;
-                    // unset denies them, which is the default.
                     handle_permission_requests: std::env::var("WELD_PERMISSIONS").is_ok(),
-                    // WELD_PRINT_SPOOL is the spooler; see print.rs.
                     handle_print_requests: print::enabled(),
                     popup_policy: host_surfaces::popup_policy(),
                     url_scheme_routes: host_surfaces::routes(),
@@ -341,8 +235,6 @@ impl ApplicationHandler for DemoApp {
             },
         };
         log::info!("CEF browser created");
-        // CEF starts a windowless browser in an unspecified visibility state;
-        // say it plainly.
         if let Err(err) = producer.set_visible(true) {
             log::warn!("initial set_visible failed: {err}");
         }
@@ -370,8 +262,6 @@ impl ApplicationHandler for DemoApp {
             snapshot_requested: false,
             snapshot_path: std::env::var_os("WELD_SNAPSHOT").map(Into::into),
             present_dump: std::env::var_os("WELD_PRESENT_DUMP").map(Into::into),
-            // Default late enough to be well past the last paint of a static
-            // page, since the steady state is the interesting one.
             present_dump_at: Instant::now()
                 + Duration::from_secs(
                     std::env::var("WELD_PRESENT_DUMP_AFTER_SECS")
@@ -388,9 +278,6 @@ impl ApplicationHandler for DemoApp {
             focus_pending: true,
             focus_attempted: false,
         });
-        // Xwayland does not guarantee an initial redraw for a window created
-        // from a non-interactive SSH session. Start the poll/render loop
-        // explicitly; subsequent redraws schedule themselves.
         self.state.as_ref().unwrap().window.request_redraw();
     }
 
@@ -411,9 +298,6 @@ impl ApplicationHandler for DemoApp {
             },
 
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
-                // The window crossed onto a display with a different density.
-                // A forced WELD_SCALE outranks it: on a 1x panel winit reports
-                // 1.0 here and would undo the very override being tested.
                 if forced_scale().is_some() {
                     log::info!(
                         "ScaleFactorChanged({scale_factor}) ignored: WELD_SCALE pins the scale"
@@ -479,7 +363,6 @@ impl ApplicationHandler for DemoApp {
             },
 
             WindowEvent::CursorMoved { position, .. } => {
-                // Separates "winit never delivered it" from "CEF ignored it".
                 log::debug!(
                     "winit CursorMoved {},{}",
                     position.x as i32,
@@ -559,11 +442,6 @@ impl ApplicationHandler for DemoApp {
                     .is_some_and(|timeout_at| Instant::now() >= timeout_at)
                 {
                     log::info!("gracefully closing after configured timeout");
-                    // Report here too, as demo-weld-mac does. Without it a run
-                    // that times out waiting for frames which never arrive
-                    // says nothing about the frames it did import, and a
-                    // report taken long after the last paint is exactly what
-                    // tells a decayed buffer from a fresh one.
                     self.fixture_result = Some(report(s));
                     let _ = s.producer.close();
                     el.exit();
@@ -621,10 +499,6 @@ impl ApplicationHandler for DemoApp {
                     },
                     Ok(None) => {},
                     Err(e) => {
-                        // Rate-limited on purpose. A GPU that cannot import
-                        // CEF's buffer fails on *every* paint, and an animating
-                        // page paints forever: logging each one filled a 7.5G
-                        // tmpfs during an IME test and took the run with it.
                         s.import_errors += 1;
                         if s.import_errors == 1 || s.import_errors % 500 == 0 {
                             log::error!("acquire_frame error (x{}): {e}", s.import_errors);
@@ -640,9 +514,6 @@ impl ApplicationHandler for DemoApp {
                     }
                 }
 
-                // Popup widget surface. CEF paints it separately from the view
-                // and hides it without painting, so both questions get asked
-                // every frame.
                 match s.producer.acquire_popup(&s.host_ctx) {
                     Ok(Some(popup)) => {
                         log::info!(
@@ -661,8 +532,6 @@ impl ApplicationHandler for DemoApp {
                     log::info!("popup closed");
                 }
 
-                // The page owns the cursor's meaning; the host owns the
-                // pointer. Nothing shows an I-beam unless we apply it.
                 if let Some(shape) = s.producer.poll_cursor_shape() {
                     log::info!("cursor -> {shape:?}");
                     s.window.set_cursor(winit_cursor(&shape));
@@ -707,9 +576,6 @@ impl ApplicationHandler for DemoApp {
                     }
                 }
 
-                // Parity battery: one run reports frames, script results,
-                // HiDPI layout and cookies, so the same evidence exists on
-                // every platform.
                 s.ticks += 1;
                 if s.cdp_ticks == 200 || s.ticks == 200 {
                     if let Ok(text) = std::env::var("WELD_FIND") {
@@ -747,8 +613,6 @@ impl ApplicationHandler for DemoApp {
                         Err(e) => eprintln!("weld demo: snapshot request failed: {e}"),
                     }
                 }
-                // WELD_CDP=<method> sends one CDP call, then prints every
-                // reply and event as it arrives.
                 if let Ok(method) = std::env::var("WELD_CDP") {
                     s.cdp_ticks += 1;
                     if s.cdp_ticks == 200 {
@@ -762,11 +626,7 @@ impl ApplicationHandler for DemoApp {
                         eprintln!("weld demo: CDP <- {}", &msg[..msg.len().min(110)]);
                     }
                 }
-                // The scripted gestures, for a machine nobody is sitting at.
                 s.scripted.tick(&mut s.producer, s.frames_imported > 0);
-                // Ticks, not imported frames: accelerated OSR only paints on
-                // change, so a static page yields one frame and the battery
-                // would never fire.
                 if !s.battery_started && s.ticks > 60 {
                     s.battery_started = true;
                     if let Ok(script) = std::env::var("WELD_SCRIPT") {
@@ -815,9 +675,6 @@ impl ApplicationHandler for DemoApp {
                         Err(e) => eprintln!("weld demo: snapshot #{snapshot_id} failed: {e}"),
                     }
                 }
-                // Unattended verdict, the same instrument demo-weld-mac uses:
-                // a window nobody is watching proves nothing, so read the
-                // imported pixels back and say what they were.
                 if let Some(limit) = exit_after_frames()
                     && s.frames_imported >= limit
                 {
@@ -907,9 +764,6 @@ impl ApplicationHandler for DemoApp {
                         rpass.draw(0..3, 0..1);
                     }
 
-                    // Popup widget (select dropdown, autocomplete) over the
-                    // view, clipped to the rect CEF asked for. Same pipeline,
-                    // different viewport.
                     if let (Some(popup), Some(popup_bg)) = (&s.popup, &popup_bg) {
                         let vw = s.surface_config.width as f32;
                         let vh = s.surface_config.height as f32;
@@ -928,10 +782,6 @@ impl ApplicationHandler for DemoApp {
 
                 s.host_ctx.queue.submit([enc.finish()]);
 
-                // Read the swapchain back before it goes to the compositor.
-                // Whatever is in here is what the render pass produced, so a
-                // black image means the blit failed and a page means it did
-                // not, with no compositor or screen-capture in the path.
                 if s.present_dump.is_some() && Instant::now() >= s.present_dump_at {
                     let path = s.present_dump.take().expect("checked is_some");
                     match probe::dump_ppm(
@@ -950,7 +800,6 @@ impl ApplicationHandler for DemoApp {
                     }
                 }
 
-                // wgpu 30 moved presentation from SurfaceTexture to Queue.
                 s.host_ctx.queue.present(output);
                 s.window.request_redraw();
             },
@@ -960,10 +809,7 @@ impl ApplicationHandler for DemoApp {
     }
 }
 
-// ── main ──────────────────────────────────────────────────────────────────────
-
 fn main() {
-    // MUST be first: CEF re-invokes this binary for renderer/GPU/utility subprocesses.
     let cef_path = cef::sys::get_cef_dir().expect(
         "CEF runtime not found: rebuild the demo or set CEF_PATH to the matching distribution",
     );
@@ -979,27 +825,19 @@ fn main() {
         std::process::exit(code);
     }
 
-    // env_logger is initialised after the subprocess fork-guard so the noisy
-    // CEF renderer/GPU helper processes don't all init their own logger.
     env_logger::init();
 
     let mut config = CefRuntimeConfig::new(&cef_path, sandbox);
-    // WELD_CACHE_ROOT is the CEF root cache. WELD_PROFILE must name a child
-    // path, but its final directory must be left for CEF to create.
     config.cache_path = std::env::var_os("WELD_CACHE_ROOT")
         .map(Into::into)
         .or_else(|| Some(std::env::temp_dir().join("welding-demo-linux-cache")));
     config.user_agent = std::env::var("WELD_UA").ok();
     config.user_agent_product = std::env::var("WELD_UA_PRODUCT").ok();
     config.url_schemes = host_surfaces::schemes();
-    // A fresh CEF profile otherwise blocks inside CefInitialize on Chromium's
-    // first-run EULA, before winit can create a window or enforce the demo
-    // timeout. Hosts may add further switches through WELD_SWITCHES.
     config.command_line_switches = vec![
         ("no-first-run".into(), None),
         ("no-default-browser-check".into(), None),
     ];
-    // WELD_SWITCHES=disable-popup-blocking,lang=en-GB
     if let Ok(list) = std::env::var("WELD_SWITCHES") {
         config
             .command_line_switches
@@ -1020,7 +858,6 @@ fn main() {
 
     let mut app = DemoApp::new(runtime);
     event_loop.run_app(&mut app).expect("event loop error");
-    // close() only requests closure; CEF still needs the main-thread pump.
     if let Some(s) = app.state.as_mut() {
         s.popup_surfaces.close();
         if let Err(error) = s.producer.close() {
@@ -1047,7 +884,6 @@ fn main() {
     }
 }
 
-/// Shared vocabulary to winit's icons.
 fn winit_cursor(shape: &welding::CursorShape) -> winit::window::Cursor {
     use welding::CursorShape as S;
     use winit::window::CursorIcon as I;
@@ -1076,16 +912,12 @@ fn winit_cursor(shape: &welding::CursorShape) -> winit::window::Cursor {
     icon.into()
 }
 
-/// `WELD_EXIT_AFTER_FRAMES=N`: probe frame N and exit.
 fn exit_after_frames() -> Option<u32> {
     std::env::var("WELD_EXIT_AFTER_FRAMES")
         .ok()
         .and_then(|v| v.parse().ok())
 }
 
-/// `WELD_TIMEOUT_SECS=N`: end a scripted run even if the GPU cannot import
-/// CEF's frame. This preserves input and browser receipts on AMD/RADV hosts
-/// whose DMABUF modifier is currently unsupported by wgpu.
 fn exit_after_seconds() -> Option<Duration> {
     std::env::var("WELD_TIMEOUT_SECS")
         .ok()
@@ -1093,7 +925,6 @@ fn exit_after_seconds() -> Option<Duration> {
         .map(Duration::from_secs)
 }
 
-/// Read the center of the imported texture back and report what landed there.
 fn report(s: &mut DemoState) -> bool {
     match s.frame.as_ref() {
         Some(frame) => {
@@ -1213,18 +1044,12 @@ fn pixel_fixture_expected(format: wgpu::TextureFormat) -> Option<[u8; 4]> {
     }
 }
 
-/// WELD_SCALE pins the scale factor for testing HiDPI on a 1x display. When it
-/// is set it has to survive winit's ScaleFactorChanged, which reports the real
-/// display density.
 fn forced_scale() -> Option<f64> {
     std::env::var("WELD_SCALE")
         .ok()
         .and_then(|v| v.parse::<f64>().ok())
 }
 
-/// `WELD_BACKGROUND=transparent` for alpha-0 windowless painting,
-/// `WELD_BACKGROUND=rrggbb` for an opaque colour; unset or unparsable is the
-/// library default (opaque white).
 fn env_background() -> Option<[u8; 3]> {
     match std::env::var("WELD_BACKGROUND") {
         Ok(v) if v.eq_ignore_ascii_case("transparent") => None,

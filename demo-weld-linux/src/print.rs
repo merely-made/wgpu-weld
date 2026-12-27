@@ -1,19 +1,3 @@
-// Copyright 2026 Mark Alan Boykin
-// This Source Code Form is subject to the terms of the Mozilla Public
-// License, v. 2.0. If a copy of the MPL was not distributed with this
-// file, You can obtain one at https://mozilla.org/MPL/2.0/.
-// SPDX-License-Identifier: MPL-2.0
-
-//! The host half of Linux printing, unattended.
-//!
-//! - `WELD_PRINT_SPOOL="lp -d queue"` is the spooler: a command, split on
-//!   whitespace, that gets the PDF's path as its last argument. Unset, every
-//!   print is cancelled at the dialog.
-//! - `WELD_PRINT_LAYOUT="a4 landscape selection pages=2-3"` stands in for the
-//!   dialog. Any subset of those words, in any order.
-//! - `WELD_PRINT_HOLD=dialog|job` never answers that question, to check that
-//!   closing the browser releases it.
-
 use std::{path::Path, process::Command};
 
 use welding::{CefSurfaceProducer, NavigationEvent, PrintLayout, PrintPaper};
@@ -52,7 +36,6 @@ pub fn answer<P: CefSurfaceProducer + ?Sized>(producer: &mut P, event: &Navigati
             if spooled.is_ok() {
                 eprintln!("weld demo: print #{id} spooled {title:?}");
             }
-            // Released either way, or CEF keeps the file and the print open.
             let finished = producer.finish_print(*id).map_err(|e| e.to_string());
             spooled.and(finished)
         },

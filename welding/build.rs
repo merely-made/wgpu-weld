@@ -1,20 +1,8 @@
-// Copyright 2026 Mark Alan Boykin
-// This Source Code Form is subject to the terms of the Mozilla Public
-// License, v. 2.0. If a copy of the MPL was not distributed with this
-// file, You can obtain one at https://mozilla.org/MPL/2.0/.
-// SPDX-License-Identifier: MPL-2.0
-
-// Under the `cef-runtime` feature, `cef-dll-sys` downloads and links libcef
-// from the configured CEF binary distribution. On Linux this build also compiles
-// the callback-time EGL/GBM copier. CEF_PATH is exported for tooling.
-
 fn main() {
     #[cfg(feature = "cef-runtime")]
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux") {
         let mut build = cc::Build::new();
         for library in ["gbm", "egl", "glesv2"] {
-            // EGL/GLES are loaded at runtime so a failed GPU initialization
-            // does not take away the GBM CPU mapping path.
             let info = pkg_config::Config::new()
                 .cargo_metadata(library == "gbm")
                 .probe(library)

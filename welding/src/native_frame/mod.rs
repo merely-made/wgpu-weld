@@ -1,20 +1,4 @@
-// Copyright 2026 Mark Alan Boykin
-// This Source Code Form is subject to the terms of the Mozilla Public
-// License, v. 2.0. If a copy of the MPL was not distributed with this
-// file, You can obtain one at https://mozilla.org/MPL/2.0/.
-// SPDX-License-Identifier: MPL-2.0
-
-//! Native GPU surface handles produced by CEF's `OnAcceleratedPaint` callback,
-//! plus the wgpu import infrastructure.
-//!
-//! This is the CEF-shaped analogue of `wgpu-scry::native_frame` and
-//! `wgpu-graft::grafting`: the producer gives us a borrowed native resource in
-//! the paint callback, `weld` copies or retains that resource immediately, and
-//! the host later receives an owned texture bound to its `wgpu::Device`.
-
 use dpi::PhysicalSize;
-
-// ── Backend detection ─────────────────────────────────────────────────────────
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -27,7 +11,6 @@ pub enum InteropBackend {
 
 impl InteropBackend {
     pub fn detect(device: &wgpu::Device) -> Self {
-        // SAFETY: `as_hal` is only probed for `is_some()`; no HAL object escapes this block.
         unsafe {
             #[cfg(any(target_os = "linux", target_os = "android", target_os = "windows"))]
             if device.as_hal::<wgpu::wgc::api::Vulkan>().is_some() {
@@ -49,33 +32,16 @@ impl InteropBackend {
     }
 }
 
-// ── Native frame types ────────────────────────────────────────────────────────
-
-/// A GPU surface resource originating from CEF's `OnAcceleratedPaint`
-/// callback, ready to be imported into the host's wgpu pipeline.
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum NativeFrame {
-    /// Windows: shared handle to a weld-owned D3D11 texture copied from CEF's
-    /// pooled resource inside `OnAcceleratedPaint`.
-    /// Imported via the D3D12 open-shared path.
-    ///
-    /// # Handle lifetime
-    /// CEF's source `HANDLE` and pooled resource are used only inside
-    /// `OnAcceleratedPaint`. This frame owns the handle to the copied texture.
     Dx12SharedTexture(Dx12SharedTexture),
-    /// macOS: `IOSurfaceRef` from `CefAcceleratedPaintInfo`.
-    /// Imported as a Metal-backed wgpu texture.
     MetalTextureRef(MetalTextureRef),
-    /// Linux: native pixmap / DMABUF planes from accelerated OSR.
     DmaBufImage(DmaBufImage),
-    /// A host-device texture copied from a callback-scoped native resource.
-    /// The texture already belongs to the supplied `HostWgpuContext`.
     HostImportedTexture {
         frame: ImportedTexture,
         device: wgpu::Device,
     },
-    /// Owned CPU pixels from software painting or a producer-side driver copy.
     #[cfg(any(feature = "cpu-paint-fallback", feature = "cef-runtime"))]
     CpuBitmap(CpuBitmap),
 }
@@ -135,8 +101,6 @@ impl NativeFrame {
         }
     }
 
-    /// Pixel format metadata without exposing the selected wgpu major in the
-    /// caller's type surface.
     pub fn pixel_format(&self) -> NativeFramePixelFormat {
         NativeFramePixelFormat::from_wgpu(self.format())
     }
@@ -153,15 +117,8 @@ impl NativeFrame {
     }
 }
 
-// Windows
 #[derive(Debug)]
 pub struct Dx12SharedTexture {
-    /// Owned Win32 `HANDLE` to a shared D3D texture.
-    ///
-    /// CEF's callback-scoped handle is never stored directly. The Windows
-    /// callback copier produces an application-owned shared texture, and the
-    /// importer converts it into an `OwnedHandle` exactly once before handing
-    /// it to Graft's owned shared-resource wrapper.
     #[cfg(windows)]
     handle: std::os::windows::io::OwnedHandle,
     #[cfg(windows)]
@@ -171,8 +128,6 @@ pub struct Dx12SharedTexture {
     generation: u64,
 }
 
-/// Pixel format metadata that does not require a host to name welding's wgpu
-/// feature row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum NativeFramePixelFormat {
@@ -180,7 +135,6 @@ pub enum NativeFramePixelFormat {
     Rgba8UnormSrgb,
     Bgra8Unorm,
     Bgra8UnormSrgb,
-    /// The frame uses a format this neutral metadata vocabulary cannot name.
     Unsupported,
 }
 
@@ -197,7 +151,6 @@ impl NativeFramePixelFormat {
 }
 
 impl Dx12SharedTexture {
-    /// Build a frame from an already-owned Win32 `HANDLE`.
     #[cfg(windows)]
     pub fn from_owned_handle(
         handle: std::os::windows::io::OwnedHandle,
@@ -221,13 +174,6 @@ impl Dx12SharedTexture {
         })
     }
 
-    /// Build a frame from an owned raw Win32 `HANDLE`.
-    ///
-    /// # Safety
-    ///
-    /// `handle` must be a valid, owned Win32 handle to a shared D3D texture.
-    /// After this call succeeds, this frame owns the handle and will close it
-    /// unless it is moved through `into_owned_handle` or `into_raw_handle`.
     #[deprecated(note = "adopt the handle as an `OwnedHandle` and use `from_owned_handle`")]
     #[cfg(windows)]
     pub unsafe fn from_owned_raw_handle(
@@ -243,8 +189,6 @@ impl Dx12SharedTexture {
             return Err(ImportError::InvalidFrame("D3D shared handle is invalid"));
         }
         Self::from_owned_handle(
-            // SAFETY: the caller's contract for this function says `handle` is a valid owned
-            // Win32 handle, checked non-invalid above; ownership moves into the frame.
             unsafe { std::os::windows::io::OwnedHandle::from_raw_handle(handle) },
             size,
             format,
@@ -260,7 +204,6 @@ impl Dx12SharedTexture {
         self.format
     }
 
-    /// Pixel format without exposing the selected wgpu major in the type.
     pub fn pixel_format(&self) -> NativeFramePixelFormat {
         NativeFramePixelFormat::from_wgpu(self.format())
     }
@@ -284,10 +227,6 @@ impl Dx12SharedTexture {
         self.pool_lease.as_ref()
     }
 
-    /// Relinquish this frame's owned handle to a RAII owner.
-    ///
-    /// The returned `OwnedHandle` must be handed to the next ownership boundary
-    /// exactly once.
     #[cfg(windows)]
     pub fn into_owned_handle(self) -> Result<std::os::windows::io::OwnedHandle, ImportError> {
         use std::os::windows::io::AsRawHandle;
@@ -300,9 +239,6 @@ impl Dx12SharedTexture {
         Ok(handle)
     }
 
-    /// Relinquish this frame's owned handle to a host that imports through a
-    /// different GPU boundary. The receiving host must call `CloseHandle`
-    /// after `OpenSharedHandle` succeeds or fails.
     #[cfg(windows)]
     pub fn into_raw_handle(self) -> *mut std::os::raw::c_void {
         use std::os::windows::io::IntoRawHandle;
@@ -340,11 +276,8 @@ mod pixel_format_tests {
     }
 }
 
-// macOS
 #[derive(Debug)]
 pub struct MetalTextureRef {
-    /// Retained `IOSurfaceRef`. Released when this frame is imported, replaced
-    /// in the latest-frame mailbox, or otherwise dropped.
     #[cfg_attr(not(target_vendor = "apple"), allow(dead_code))]
     io_surface: *mut std::os::raw::c_void,
     size: PhysicalSize<u32>,
@@ -352,20 +285,9 @@ pub struct MetalTextureRef {
     generation: u64,
 }
 
-// SAFETY: this frame owns only one retained `IOSurfaceRef` plus copyable
-// metadata. It stores no CEF UI-thread object and no `MTLTexture`; moving it
-// only moves IOSurface retain/release custody, while Metal import creates the
-// texture later on the host's Metal device.
 unsafe impl Send for MetalTextureRef {}
 
 impl MetalTextureRef {
-    /// Build a frame from an already-retained `IOSurfaceRef`.
-    ///
-    /// # Safety
-    ///
-    /// `io_surface` must be a non-null IOSurface reference retained for this
-    /// frame. After this call succeeds, the frame owns that retain and will
-    /// release it on drop unless it is consumed by import.
     #[cfg(target_os = "macos")]
     pub unsafe fn from_retained_raw_io_surface(
         io_surface: *mut std::os::raw::c_void,
@@ -406,28 +328,17 @@ unsafe extern "C" {
 impl Drop for MetalTextureRef {
     fn drop(&mut self) {
         if !self.io_surface.is_null() {
-            // SAFETY: CEF gives each callback one retained IOSurface reference.
-            // This move-only frame owns that reference until it is dropped.
             unsafe { CFRelease(self.io_surface.cast_const()) };
             self.io_surface = std::ptr::null_mut();
         }
     }
 }
 
-/// One plane of a DMABUF-backed image.
-///
-/// The plane is copyable metadata only. `buffer_index` selects the owned
-/// descriptor in [`DmaBufImage`]'s buffer table, so dropping a standalone plane
-/// never owns or leaks a file descriptor.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct DmaBufPlane {
-    /// Index into `DmaBufImage`'s owned buffer table.
     buffer_index: usize,
-    /// Byte offset into the dmabuf where the plane data starts.
     offset: u64,
-    /// Byte size of the plane.
     size: u64,
-    /// Row stride in bytes.
     stride: u32,
 }
 
@@ -458,7 +369,6 @@ impl DmaBufPlane {
     }
 }
 
-// Linux
 #[derive(Debug)]
 pub struct DmaBufImage {
     #[cfg(target_os = "linux")]
@@ -496,7 +406,6 @@ impl DmaBufImage {
         self.generation
     }
 
-    /// Move the owned buffer table and plane metadata to the Linux importer.
     #[cfg(target_os = "linux")]
     pub(crate) fn into_owned_parts(self) -> (Vec<std::os::fd::OwnedFd>, Vec<DmaBufPlane>) {
         (self.buffers, self.planes)
@@ -506,7 +415,6 @@ impl DmaBufImage {
 #[cfg(any(feature = "cpu-paint-fallback", feature = "cef-runtime"))]
 #[derive(Clone, Debug)]
 pub struct CpuBitmap {
-    /// BGRA8 pixel data (matches CEF's OnPaint buffer format).
     pub data: Vec<u8>,
     pub size: PhysicalSize<u32>,
     pub format: wgpu::TextureFormat,
@@ -515,8 +423,6 @@ pub struct CpuBitmap {
 
 #[cfg(feature = "cef-runtime")]
 impl CpuBitmap {
-    /// Copy CEF's callback-scoped, packed BGRA pixels while they are valid.
-    /// Safety: `buffer` must point to the complete image supplied by OnPaint.
     pub(crate) unsafe fn from_cef_paint(
         buffer: *const u8,
         width: i32,
@@ -535,8 +441,6 @@ impl CpuBitmap {
         let mut data = Vec::new();
         data.try_reserve_exact(bytes)
             .map_err(|_| ImportError::InvalidFrame("could not allocate CEF bitmap"))?;
-        // SAFETY: the caller's contract says `buffer` points at the complete OnPaint image,
-        // which is `bytes` long for these checked dimensions and is copied immediately.
         data.extend_from_slice(unsafe { std::slice::from_raw_parts(buffer, bytes) });
         Ok(Self {
             data,
@@ -547,9 +451,6 @@ impl CpuBitmap {
     }
 }
 
-/// Single-slot latest-frame mailbox used by the CEF render callback and host
-/// thread. New paints replace old paints; browser hosts normally only want the
-/// newest frame available at render time.
 #[derive(Debug, Default)]
 pub struct PendingFrameSlot {
     frame: Option<NativeFrame>,
@@ -575,10 +476,6 @@ impl PendingFrameSlot {
     }
 }
 
-// ── Host context ──────────────────────────────────────────────────────────────
-
-/// Wraps the host's wgpu device and queue alongside the detected interop backend.
-/// Passed to [`WgpuTextureImporter::import`] and [`CefSurfaceProducer::acquire_frame`].
 #[derive(Clone)]
 pub struct HostWgpuContext {
     pub device: wgpu::Device,
@@ -597,8 +494,6 @@ impl HostWgpuContext {
     }
 }
 
-// ── Import result ─────────────────────────────────────────────────────────────
-
 #[derive(Debug)]
 pub struct ImportedTexture {
     pub texture: wgpu::Texture,
@@ -607,8 +502,6 @@ pub struct ImportedTexture {
     pub format: wgpu::TextureFormat,
     pub generation: u64,
 }
-
-// ── Importer ─────────────────────────────────────────────────────────────────
 
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
@@ -647,8 +540,6 @@ pub enum ImportError {
     Hal(String),
 }
 
-// ── Platform import paths ─────────────────────────────────────────────────────
-
 #[cfg(windows)]
 mod dx12;
 #[cfg(target_vendor = "apple")]
@@ -664,22 +555,10 @@ pub use dx12::D3d11CallbackFrameCopier;
 #[cfg(windows)]
 pub use dx12::ReusableImportedTexture;
 
-// ── Importer ─────────────────────────────────────────────────────────────────
-
-/// Converts a [`NativeFrame`] into an [`ImportedTexture`] bound to the host's
-/// wgpu device. The import path is chosen by the frame kind and the detected
-/// backend in [`HostWgpuContext`]. Each platform arm lives in its own module;
-/// the arms for other platforms return a typed error rather than compiling out.
 pub struct WgpuTextureImporter;
 
-// needless_return: platform-dispatch bodies end in `return X;` because a
-// cfg-gated other-platform arm follows; on the matching platform the return
-// looks needless to clippy but the idiom requires it.
 #[allow(clippy::needless_return)]
 impl WgpuTextureImporter {
-    /// Import an already-produced frame only if it used a permitted path.
-    /// To request a different kind of frame, select it on the producer before
-    /// acquisition; a bare GPU handle does not carry alternative CPU pixels.
     pub fn import_with_transfer(
         frame: NativeFrame,
         ctx: &HostWgpuContext,
@@ -855,11 +734,8 @@ mod tests {
             System::Threading::GetCurrentProcess,
         };
 
-        // SAFETY: GetCurrentProcess returns a pseudo-handle and has no preconditions.
         let process = unsafe { GetCurrentProcess() };
         let mut duplicated = HANDLE::default();
-        // SAFETY: the source and target are this process's pseudo-handle and `duplicated`
-        // is a live local out-parameter.
         unsafe {
             DuplicateHandle(
                 process,
@@ -873,7 +749,6 @@ mod tests {
         }
         .expect("duplicating a process handle should work");
 
-        // SAFETY: `duplicated` is a fresh handle owned only by this test, handed over once.
         let owned = unsafe {
             <std::os::windows::io::OwnedHandle as std::os::windows::io::FromRawHandle>::from_raw_handle(
                 duplicated.0,
@@ -892,14 +767,11 @@ mod tests {
         let raw = HANDLE(owned.as_raw_handle());
 
         let mut flags = 0;
-        // SAFETY: `raw` names a handle still owned by `owned`, and `flags` is a live local.
         unsafe { GetHandleInformation(raw, &mut flags) }.expect("owned handle should remain live");
 
         drop(owned);
 
         assert!(
-            // SAFETY: GetHandleInformation only reads the handle table; probing the closed value
-            // is the test's point and `flags` is a live local.
             unsafe { GetHandleInformation(raw, &mut flags) }.is_err(),
             "dropping the OwnedHandle should close exactly one transferred handle"
         );

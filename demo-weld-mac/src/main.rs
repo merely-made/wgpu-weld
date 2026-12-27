@@ -1,38 +1,3 @@
-// Copyright 2026 Mark Alan Boykin
-// This Source Code Form is subject to the terms of the Mozilla Public
-// License, v. 2.0. If a copy of the MPL was not distributed with this
-// file, You can obtain one at https://mozilla.org/MPL/2.0/.
-// SPDX-License-Identifier: MPL-2.0
-
-//! macOS demo: CEF accelerated OSR → wgpu surface via `welding`
-//! (IOSurface → MTLTexture → wgpu Metal).
-//!
-//! # Running
-//!
-//! CEF on macOS will not run from a bare executable. It needs a real `.app`
-//! with the framework in `Contents/Frameworks` and the five Helper bundles
-//! beside it, so build the bundle rather than `cargo run`:
-//!
-//! ```text
-//! cd demo-weld-mac && cargo run --bin bundle-demo-weld-mac
-//! open ../target/bundle/demo-weld-mac.app
-//! ```
-//!
-//! # Unattended validation
-//!
-//! `WELD_PIXEL_FIXTURE=1` loads an embedded, animated dodger-blue page.
-//! `WELD_EXIT_AFTER_FRAMES=N` probes the centered pixels of the last imported
-//! frame, logs a verdict, and exits unsuccessfully on a mismatch. `WELD_URL`
-//! overrides the page outside fixture mode. `WELD_TIMEOUT_SECS` (default 60)
-//! reports and exits even if the frames never arrive.
-//! `WELD_TEAR_FIXTURE=1` uses an embedded full-window black/white animation;
-//! after the configured imported-frame sequence, the final frame is read in
-//! full and mixed-color pixels fail the tearing check.
-//!
-//! Note that N should be small. Accelerated OSR only paints on change, so a
-//! static page delivers one frame and then goes quiet; asking for 30 frames of
-//! example.com waits forever.
-
 mod blit;
 #[path = "../../demo-shared/host_surfaces.rs"]
 mod host_surfaces;
@@ -84,19 +49,9 @@ struct DemoApp {
     exit_after_popups: Option<u32>,
     should_exit: bool,
     fixture_result: Option<bool>,
-    /// `WELD_CLICK_AT=x,y`: click once, a few ticks after the first frame.
-    ///
-    /// Without this there is no way to prove anything that needs a real user
-    /// gesture on a machine nobody is sitting at: a `<select>` dropdown will
-    /// not open, and Chromium's popup blocker swallows `window.open` before
-    /// `on_before_popup` is ever reached.
     scripted: scripted::ScriptedInput,
 }
 
-/// The native window and Metal surface are created in winit's `resumed`
-/// callback, but a persistent CEF request context must be pumped once before
-/// its browser is created. Holding the native half here lets `tick` finish
-/// that work between winit dispatches.
 struct PendingState {
     window: Arc<Window>,
     surface: wgpu::Surface<'static>,
@@ -107,7 +62,6 @@ struct PendingState {
     blit: blit::Blit,
     recover_url: String,
     snapshot_path: Option<std::path::PathBuf>,
-    // The prepared profile owns a CEF request context.
     cef_runtime: CefRuntime,
 }
 
@@ -123,12 +77,9 @@ struct DemoState {
     tear_failures: u32,
     tear_color_changes: u32,
     tear_last_color: Option<[u8; 4]>,
-    /// Cached popup widget surface. Held across frames because CEF only
-    /// repaints it on change, and dropped when `popup_rect` goes to `None`.
     popup: Option<PopupSurface>,
     popup_surfaces: host_surfaces::PopupSurfaces<MacosCefProducer>,
     frames_imported: u32,
-    /// Where a crashed renderer is sent back to.
     recover_url: String,
     battery_started: bool,
     ticks: u32,
@@ -142,7 +93,6 @@ struct DemoState {
     focus_attempted: bool,
     started_at: Instant,
     history_checked: bool,
-    // Drop browser, frame and popup references before CefShutdown.
     cef_runtime: CefRuntime,
 }
 
@@ -161,7 +111,6 @@ impl ApplicationHandler for DemoApp {
         );
 
         let (device, queue, surface, surface_config) = pollster::block_on(async {
-            // Metal only: the IOSurface import path goes through wgpu's Metal HAL.
             let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
                 backends: wgpu::Backends::METAL,
                 ..wgpu::InstanceDescriptor::new_without_display_handle()
@@ -172,7 +121,6 @@ impl ApplicationHandler for DemoApp {
                     power_preference: wgpu::PowerPreference::HighPerformance,
                     compatible_surface: Some(&surface),
                     force_fallback_adapter: false,
-                    // wgpu 30 limit bucketing, off to keep the adapter's real limits.
                     apply_limit_buckets: false,
                 })
                 .await
@@ -202,7 +150,6 @@ impl ApplicationHandler for DemoApp {
                 width: sz.width.max(1),
                 height: sz.height.max(1),
                 present_mode: wgpu::PresentMode::AutoVsync,
-                // wgpu 30 made surface color space explicit; Auto keeps pre-30 behavior.
                 color_space: wgpu::SurfaceColorSpace::Auto,
                 alpha_mode: wgpu::CompositeAlphaMode::Auto,
                 view_formats: vec![],
@@ -218,32 +165,19 @@ impl ApplicationHandler for DemoApp {
 
         let cef_runtime = self.cef_runtime.take().unwrap();
         let win_size = window.inner_size();
-        // WELD_SCALE forces a scale factor regardless of the display, which is
-        // how the HiDPI path gets exercised on a 1x screen.
         let scale = forced_scale().unwrap_or_else(|| window.scale_factor());
         let url = initial_url();
         let config = MacosCefConfig {
             surface: CefSurfaceConfig {
                 initial_url: url.clone(),
                 initial_size: win_size,
-                // Physical size plus the display scale: CEF lays out at
-                // size/scale CSS pixels and paints the full physical size.
                 scale_factor: scale as f32,
                 background_color: env_background(),
-                // WELD_DOWNLOAD_DIR=path accepts downloads into that
-                // directory; unset refuses them, which is the default.
                 download_dir: std::env::var("WELD_DOWNLOAD_DIR").ok().map(Into::into),
-                // WELD_PROFILE must be an absolute subdirectory of
-                // WELD_CACHE_ROOT, which CEF uses as the root cache.
                 user_data_dir: std::env::var_os("WELD_PROFILE").map(Into::into),
                 devtools_protocol: std::env::var("WELD_CDP").is_ok(),
-                // WELD_PAGE_MESSAGES=1 gives pages window.ipc.postMessage.
                 page_messages: std::env::var("WELD_PAGE_MESSAGES").is_ok(),
-                // WELD_AUTH=user:pass answers auth challenges; unset
-                // declines them, which is the default.
                 handle_auth_challenges: std::env::var("WELD_AUTH").is_ok(),
-                // WELD_PERMISSIONS=grant|deny answers permission requests;
-                // unset denies them, which is the default.
                 handle_permission_requests: std::env::var("WELD_PERMISSIONS").is_ok(),
                 popup_policy: host_surfaces::popup_policy(),
                 url_scheme_routes: host_surfaces::routes(),
@@ -306,9 +240,6 @@ impl ApplicationHandler for DemoApp {
             },
 
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
-                // The window crossed onto a display with a different density.
-                // A forced WELD_SCALE outranks it: on a 1x panel winit reports
-                // 1.0 here and would undo the very override being tested.
                 if forced_scale().is_some() {
                     log::info!(
                         "ScaleFactorChanged({scale_factor}) ignored: WELD_SCALE pins the scale"
@@ -436,9 +367,6 @@ impl ApplicationHandler for DemoApp {
                 });
             },
 
-            // Deliberately no RedrawRequested arm. CEF's message pump and the
-            // render both run from the outer loop in `main`, never from inside
-            // a winit callback. See `DemoApp::tick`.
             _ => {},
         }
         if close_requested {
@@ -448,9 +376,6 @@ impl ApplicationHandler for DemoApp {
 }
 
 impl DemoApp {
-    /// Finish CEF setup after `pump_app_events` has returned. CEF's macOS
-    /// message pump drains the NSApplication queue, so this cannot happen in
-    /// `resumed` without re-entering winit.
     fn start_pending(&mut self) {
         let Some(mut pending) = self.pending.take() else {
             return;
@@ -510,15 +435,6 @@ impl DemoApp {
         });
     }
 
-    /// One pass of CEF work plus one rendered frame, run *outside* winit's
-    /// event dispatch.
-    ///
-    /// This split is not stylistic. On macOS `CefDoMessageLoopWork` drains the
-    /// `NSApplication` event queue itself, so calling it from within a winit
-    /// callback re-enters winit's handler and trips its re-entrancy guard:
-    /// "tried to handle event while another event is currently being handled".
-    /// Windows sidesteps this with CEF's own UI thread and Linux never had the
-    /// problem, which is why only this demo is shaped that way.
     fn tick(&mut self) {
         let exit_after = self.exit_after_frames;
         if self.state.is_none() {
@@ -612,9 +528,6 @@ impl DemoApp {
             }
         }
 
-        // Popup widget surface. CEF paints this separately from the view, and
-        // hides it without painting, so both the new-surface and the
-        // still-open questions have to be asked every tick.
         match s.producer.acquire_popup(&s.host_ctx) {
             Ok(Some(popup)) => {
                 s.popups_imported += 1;
@@ -688,9 +601,6 @@ impl DemoApp {
             }
         }
 
-        // Parity battery: one run reports frames, script results,
-        // HiDPI layout and cookies, so the same evidence exists on
-        // every platform.
         s.ticks += 1;
         if s.cdp_ticks == 200 || s.ticks == 200 {
             if let Ok(text) = std::env::var("WELD_FIND") {
@@ -741,9 +651,6 @@ impl DemoApp {
                 "history: can_go_back={back} can_go_forward={forward}"
             ));
         }
-        // The normal snapshot is an early compositor receipt. A scripted
-        // battery can opt into waiting until its last input has crossed into
-        // CEF, so the pixels also record the final page-side gesture result.
         let wait_for_scripted_snapshot = std::env::var("WELD_SNAPSHOT_AFTER_SCRIPTED").is_ok();
         if !s.snapshot_requested
             && s.ticks > 90
@@ -756,8 +663,6 @@ impl DemoApp {
                 Err(e) => eprintln!("weld demo: snapshot request failed: {e}"),
             }
         }
-        // WELD_CDP=<method> sends one CDP call, then prints every
-        // reply and event as it arrives.
         if let Ok(method) = std::env::var("WELD_CDP") {
             s.cdp_ticks += 1;
             if s.cdp_ticks == 200 {
@@ -771,8 +676,6 @@ impl DemoApp {
                 eprintln!("weld demo: CDP <- {}", &msg[..msg.len().min(110)]);
             }
         }
-        // Ticks, not imported frames: accelerated OSR only paints on change,
-        // so a static page yields one frame and the battery would never fire.
         if !s.battery_started && s.ticks > 60 {
             s.battery_started = true;
             if let Ok(script) = std::env::var("WELD_SCRIPT") {
@@ -824,13 +727,8 @@ impl DemoApp {
                 Err(e) => eprintln!("weld demo: snapshot #{snapshot_id} failed: {e}"),
             }
         }
-        // The scripted gestures, for a machine nobody is sitting at. Only
-        // once the page has painted: the first paint can land before its own
-        // scripts and layout have settled.
         self.scripted.tick(&mut s.producer, s.frames_imported > 0);
 
-        // With a scripted click the run has to outlive the frame that triggered
-        // it, so the frame-count exit is replaced by a popup-count one.
         let done = if self.scripted.armed() {
             self.exit_after_popups
                 .is_some_and(|n| s.popups_imported >= n)
@@ -847,7 +745,6 @@ impl DemoApp {
         present::render(s);
     }
 
-    /// Report on whatever has been imported so far, for the timeout path.
     fn report_now(&mut self) {
         if let Some(s) = self.state.as_mut() {
             if expect_gpu_frame_error() {
@@ -868,16 +765,9 @@ impl DemoApp {
 }
 
 fn main() {
-    // Unlike Windows and Linux, the main process must NOT call
-    // cef_execute_process here. macOS spawns the separate Helper bundles
-    // instead of re-executing this binary, and demo-weld-mac-helper is what
-    // answers for them.
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
 
     let exe = std::env::current_exe().expect("current_exe failed");
-    // welding joins the framework path onto what it is given, so hand it
-    // Contents/Frameworks inside our own bundle:
-    // <app>.app/Contents/MacOS/<exe> → <app>.app/Contents/Frameworks
     let frameworks = exe
         .parent()
         .and_then(|macos| macos.parent())
@@ -903,23 +793,15 @@ fn main() {
         Err(error) => panic!("WELD_SANDBOX is not valid Unicode: {error}"),
     };
     let mut config = CefRuntimeConfig::new(&frameworks, sandbox);
-    // WELD_CACHE_ROOT is the CEF root cache. WELD_PROFILE must name a child
-    // path, but its final directory must be left for CEF to create.
     config.cache_path = std::env::var_os("WELD_CACHE_ROOT")
         .map(Into::into)
         .or_else(|| Some(std::env::temp_dir().join("welding-demo-mac-cache")));
     config.user_agent = std::env::var("WELD_UA").ok();
     config.user_agent_product = std::env::var("WELD_UA_PRODUCT").ok();
     config.url_schemes = host_surfaces::schemes();
-    // Never touch the login keychain: without this, Chromium's Safe Storage
-    // asks for the user's password on launch — a modal prompt that blocks
-    // CefInitialize for as long as nobody answers it, and crashes the network
-    // service if answered Deny. A parity demo on a machine nobody sits at
-    // cannot type a password.
     config
         .command_line_switches
         .push(("use-mock-keychain".to_owned(), None));
-    // WELD_SWITCHES=disable-popup-blocking,lang=en-GB
     if let Ok(list) = std::env::var("WELD_SWITCHES") {
         config
             .command_line_switches
@@ -938,10 +820,6 @@ fn main() {
     let exit_after_frames = std::env::var("WELD_EXIT_AFTER_FRAMES")
         .ok()
         .and_then(|v| v.parse::<u32>().ok());
-    // An explicit WELD_TIMEOUT_SECS arms the timeout by itself. It used to
-    // count only in unattended modes, so an interactive run with a timeout
-    // set ran forever — which read as a post-crash hang the first time a
-    // crash test relied on it.
     let timeout_explicit = std::env::var("WELD_TIMEOUT_SECS").is_ok();
     let timeout = Duration::from_secs(
         std::env::var("WELD_TIMEOUT_SECS")
@@ -977,9 +855,6 @@ fn main() {
         scripted,
     };
 
-    // We drive the loop rather than handing it to `run_app`, so that CEF's
-    // pump and our rendering happen between winit dispatches instead of inside
-    // one. `Duration::ZERO` makes each pump non-blocking.
     let started = Instant::now();
     loop {
         if let PumpStatus::Exit(code) = event_loop.pump_app_events(Some(Duration::ZERO), &mut app) {
@@ -1001,7 +876,6 @@ fn main() {
             break;
         }
     }
-    // close() only requests closure; CEF still needs the main-thread pump.
     if let Some(s) = app.state.as_mut() {
         s.popup_surfaces.close();
         if let Err(error) = s.producer.close() {
@@ -1074,18 +948,12 @@ pub(crate) fn pixel_fixture_expected(format: wgpu::TextureFormat) -> Option<[u8;
     }
 }
 
-/// WELD_SCALE pins the scale factor for testing HiDPI on a 1x display. When it
-/// is set it has to survive winit's ScaleFactorChanged, which reports the real
-/// display density.
 fn forced_scale() -> Option<f64> {
     std::env::var("WELD_SCALE")
         .ok()
         .and_then(|v| v.parse::<f64>().ok())
 }
 
-/// `WELD_BACKGROUND=transparent` for alpha-0 windowless painting,
-/// `WELD_BACKGROUND=rrggbb` for an opaque colour; unset or unparsable is the
-/// library default (opaque white).
 fn env_background() -> Option<[u8; 3]> {
     match std::env::var("WELD_BACKGROUND") {
         Ok(v) if v.eq_ignore_ascii_case("transparent") => None,
@@ -1101,8 +969,6 @@ fn log_scale_err(err: welding::WeldError) {
     log::error!("set_scale_factor failed: {err}");
 }
 
-/// `WELD_RECEIPT=/path/to/file` appends validation lines for a GUI launch
-/// where macOS has no useful stdout sink.
 fn receipt(line: std::fmt::Arguments<'_>) {
     let Some(path) = std::env::var_os("WELD_RECEIPT") else {
         return;

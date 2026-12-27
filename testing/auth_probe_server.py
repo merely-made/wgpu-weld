@@ -1,15 +1,3 @@
-"""Serve one HTTP Basic challenge, as an origin (401) or as a proxy (407).
-
-Usage: python testing/auth_probe_server.py {origin|proxy} PORT
-
-Accepts only the test credentials probe:probe. The page's title reports the
-outcome, and every request is printed, so a run shows separately whether the
-challenge was served, whether credentials came back, and what the page saw.
-
-In origin mode, /open-fetch and /open-frame load without a challenge and then
-request a protected URL as a fetch or an iframe: Chromium handles a challenge
-on a top-level navigation separately from one on a subresource.
-"""
 import base64
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import sys

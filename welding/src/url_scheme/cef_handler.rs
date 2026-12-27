@@ -1,11 +1,3 @@
-// Copyright 2026 Mark Alan Boykin
-// This Source Code Form is subject to the terms of the Mozilla Public
-// License, v. 2.0. If a copy of the MPL was not distributed with this
-// file, You can obtain one at https://mozilla.org/MPL/2.0/.
-// SPDX-License-Identifier: MPL-2.0
-
-//! The CEF side of a route: one factory per route, one resource per request.
-
 use std::sync::Arc;
 
 use cef::*;
@@ -51,7 +43,6 @@ cef::wrap_resource_handler! {
     }
 
     impl ResourceHandler {
-        // Returning 0 with `handle_request` set cancels the request.
         fn open(
             &self,
             request: Option<&mut cef::Request>,
@@ -110,8 +101,6 @@ cef::wrap_resource_handler! {
             })
         }
 
-        // CEF skips to the start of a requested range. The body has already
-        // been narrowed to it, so there is nothing left to pass over.
         fn skip(
             &self,
             bytes_to_skip: i64,
@@ -138,15 +127,11 @@ cef::wrap_resource_handler! {
                 if data_out.is_null() || capacity == 0 {
                     return 0;
                 }
-                // SAFETY: CEF passes a writable buffer of `bytes_to_read`
-                // bytes that stays valid until this call returns. It is zeroed
-                // first so the slice never covers uninitialised memory.
                 let out = unsafe {
                     data_out.write_bytes(0, capacity);
                     std::slice::from_raw_parts_mut(data_out, capacity)
                 };
                 let count = self.exchange.read(out);
-                // At most `capacity`, which came from a c_int.
                 *bytes_read = count as _;
                 i32::from(count > 0)
             })
@@ -165,7 +150,6 @@ fn read_request(request: &cef::Request) -> UrlSchemeRequest {
         .into_iter()
         .flat_map(|(name, values)| values.into_iter().map(move |value| (name.clone(), value)))
         .collect();
-    // Chromium keeps the referrer out of the header map.
     let referrer = cef::CefString::from(&request.referrer_url()).to_string();
     if !referrer.is_empty() {
         headers.push(("Referer".into(), referrer));

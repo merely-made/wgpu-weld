@@ -1,35 +1,8 @@
-// Copyright 2026 Mark Alan Boykin
-// This Source Code Form is subject to the terms of the Mozilla Public
-// License, v. 2.0. If a copy of the MPL was not distributed with this
-// file, You can obtain one at https://mozilla.org/MPL/2.0/.
-// SPDX-License-Identifier: MPL-2.0
-
-//! Permission requests: a page asks for the camera, the user's location, or
-//! anything else Chromium gates behind a prompt.
-//!
-//! CEF asks through two different callbacks — an ordinary prompt, and a
-//! separate one for camera and microphone capture — and each takes a different
-//! answer: the prompt wants an accept/deny result, media wants the *subset* of
-//! the requested capture bits being granted. Both are reference-counted and may
-//! be answered later, so a host is given one id and one pair of verbs and this
-//! module remembers which kind it was.
-//!
-//! Answering is opt-in for the same reason as auth: an unanswered request holds
-//! the page waiting forever. With `handle_permission_requests` off, a request
-//! is reported and immediately denied, which is what a browser does when the
-//! user dismisses a prompt.
-
 use std::collections::HashMap;
 use std::sync::Mutex;
 
-/// Identifies one permission request until it is answered.
 pub type PermissionId = u32;
 
-/// What a page asked for.
-///
-/// Chromium gates far more than this behind prompts; these are the ones worth
-/// naming. Anything else arrives as [`PermissionKind::Other`] carrying CEF's
-/// raw bit, so a host can still report it rather than see nothing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum PermissionKind {
@@ -47,11 +20,9 @@ pub enum PermissionKind {
     ProtectedMediaIdentifier,
     DesktopAudioCapture,
     DesktopVideoCapture,
-    /// A bit this build does not name, kept so nothing is silently dropped.
     Other(u32),
 }
 
-// scry-names alias begin: 0.15 names, removed in the release after 0.16.
 #[allow(non_upper_case_globals)]
 impl PermissionKind {
     #[deprecated(since = "0.16.0", note = "renamed to `Camera`")]
@@ -59,11 +30,7 @@ impl PermissionKind {
     #[deprecated(since = "0.16.0", note = "renamed to `Microphone`")]
     pub const MicStream: Self = Self::Microphone;
 }
-// scry-names alias end
 
-/// CEF's `cef_permission_request_types_t`, as of CEF 147. Read off
-/// `include/internal/cef_types.h` in the distribution rather than guessed;
-/// anything not named here still reaches the host as `Other`.
 const CAMERA_STREAM: u32 = 1 << 2;
 const CLIPBOARD: u32 = 1 << 4;
 const LOCAL_FONTS: u32 = 1 << 7;
@@ -77,7 +44,6 @@ const POINTER_LOCK: u32 = 1 << 17;
 const PROTECTED_MEDIA_IDENTIFIER: u32 = 1 << 18;
 const STORAGE_ACCESS: u32 = 1 << 20;
 
-/// Split CEF's bitmask into named permissions.
 pub(crate) fn decode(mask: u32) -> Vec<PermissionKind> {
     let mut out = Vec::new();
     let mut seen = 0u32;
@@ -103,7 +69,6 @@ pub(crate) fn decode(mask: u32) -> Vec<PermissionKind> {
             seen |= bit;
         }
     }
-    // Whatever is left is real but unnamed here; report it rather than drop it.
     let mut rest = mask & !seen;
     while rest != 0 {
         let bit = rest.isolate_lowest_one();
@@ -113,15 +78,11 @@ pub(crate) fn decode(mask: u32) -> Vec<PermissionKind> {
     out
 }
 
-/// CEF's `cef_media_access_permission_types_t`. A different enum from the
-/// prompt bits above, on a different callback -- `1 << 0` means audio capture
-/// here and nothing at all there, so they must not share a decoder.
 const MEDIA_DEVICE_AUDIO: u32 = 1 << 0;
 const MEDIA_DEVICE_VIDEO: u32 = 1 << 1;
 const MEDIA_DESKTOP_AUDIO: u32 = 1 << 2;
 const MEDIA_DESKTOP_VIDEO: u32 = 1 << 3;
 
-/// Split CEF's media-capture bitmask into named permissions.
 pub(crate) fn decode_media(mask: u32) -> Vec<PermissionKind> {
     let mut out = Vec::new();
     let mut seen = 0u32;
@@ -145,12 +106,9 @@ pub(crate) fn decode_media(mask: u32) -> Vec<PermissionKind> {
     out
 }
 
-/// Which CEF callback a pending request came from; they answer differently.
 pub(crate) enum Pending {
     #[cfg(feature = "cef-runtime")]
     Prompt(cef::PermissionPromptCallback),
-    /// The mask is kept because granting media means handing back the subset
-    /// being allowed, not a boolean.
     #[cfg(feature = "cef-runtime")]
     Media(cef::MediaAccessCallback, u32),
     #[cfg(not(feature = "cef-runtime"))]
@@ -194,8 +152,6 @@ impl Permissions {
         crate::callback_lock(&self.inner).pending.remove(&id)
     }
 
-    // Diagnostic accessor: exercised by unit tests today, kept for host-side
-    // leak checks.
     #[allow(dead_code)]
     pub(crate) fn outstanding(&self) -> usize {
         crate::callback_lock(&self.inner).pending.len()
@@ -208,8 +164,6 @@ mod tests {
 
     #[test]
     fn the_bits_seen_from_a_real_page_decode() {
-        // Observed on https://example.com: getCurrentPosition produced 0x100,
-        // getUserMedia({audio:true}) produced 0x1 on the media callback.
         assert_eq!(decode(0x100), vec![PermissionKind::Geolocation]);
         assert_eq!(decode(1 << 15), vec![PermissionKind::Notifications]);
         assert_eq!(decode(1 << 2), vec![PermissionKind::Camera]);
@@ -228,7 +182,6 @@ mod tests {
     fn an_unnamed_bit_is_reported_not_dropped() {
         let odd = 1 << 30;
         assert_eq!(decode(odd), vec![PermissionKind::Other(odd)]);
-        // and alongside a known one
         let got = decode(GEOLOCATION | odd);
         assert_eq!(
             got.len(),
@@ -240,8 +193,6 @@ mod tests {
 
     #[test]
     fn every_named_bit_is_distinct() {
-        // A copy-paste in the constant table would make two names share a bit
-        // and silently mis-report what a page asked for.
         let named = [
             CAMERA_STREAM,
             MIC_STREAM,

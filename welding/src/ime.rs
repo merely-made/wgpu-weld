@@ -1,16 +1,3 @@
-// Copyright 2026 Mark Alan Boykin
-// This Source Code Form is subject to the terms of the Mozilla Public
-// License, v. 2.0. If a copy of the MPL was not distributed with this
-// file, You can obtain one at https://mozilla.org/MPL/2.0/.
-// SPDX-License-Identifier: MPL-2.0
-
-//! IME composition feedback from CEF.
-//!
-//! The host owns the input method under windowless rendering, so it needs to
-//! know where the text being composed actually sits on screen; that is where
-//! the candidate window goes. CEF reports it through
-//! `OnImeCompositionRangeChanged`, in DIP.
-
 use std::sync::Mutex;
 
 use crate::surface::{ImeComposition, PopupRect};
@@ -28,9 +15,6 @@ impl LatestComposition {
     }
 }
 
-/// The union of the character bounds CEF reports, which is the rectangle a
-/// host wants to sit its candidate window under. CEF hands over one rect per
-/// character; a host almost never wants them individually.
 pub(crate) fn bounds_union(rects: &[PopupRect]) -> Option<PopupRect> {
     let mut it = rects.iter().filter(|r| r.width > 0 && r.height > 0);
     let first = *it.next()?;
@@ -71,8 +55,6 @@ mod tests {
 
     #[test]
     fn empty_rects_are_ignored_not_counted() {
-        // CEF pads with zero-size rects; letting one in would drag the union
-        // to the origin and put the candidate window in the corner.
         assert_eq!(
             bounds_union(&[r(0, 0, 0, 0), r(40, 60, 10, 12)]),
             Some(r(40, 60, 10, 12))

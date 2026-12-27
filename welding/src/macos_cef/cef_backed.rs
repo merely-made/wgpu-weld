@@ -1,14 +1,3 @@
-// Copyright 2026 Mark Alan Boykin
-// This Source Code Form is subject to the terms of the Mozilla Public
-// License, v. 2.0. If a copy of the MPL was not distributed with this
-// file, You can obtain one at https://mozilla.org/MPL/2.0/.
-// SPDX-License-Identifier: MPL-2.0
-
-//! CEF handler vtables for the macOS producer: render handler (accelerated
-//! OSR paint), life-span, client, load, and display handlers.
-//!
-//! Split out of `macos_cef/mod.rs`; the producer itself stays there.
-
 use super::*;
 pub(super) use crate::downloads::WeldDownloadHandler;
 use cef::*;
@@ -29,8 +18,6 @@ impl IoSurfaceReadGuard {
             return 0;
         }
         self.locked = false;
-        // SAFETY: the guard was built from a live IOSurface locked by this code; the
-        // `locked` flag makes this the single matching read-only unlock.
         unsafe {
             (*self.surface).unlock(
                 objc2_io_surface::IOSurfaceLockOptions::ReadOnly,
@@ -66,8 +53,6 @@ fn copy_iosurface_to_cpu(
             "CEF IOSurface CPU fallback supports RGBA8/BGRA8",
         ));
     }
-    // SAFETY: CEF lends `raw` as a live, non-null IOSurfaceRef for the duration of this
-    // paint callback, and the reference does not escape it.
     let surface = unsafe { &*(raw.cast::<IOSurfaceRef>()) };
     if surface.width() != size.width as usize || surface.height() != size.height as usize {
         return Err(crate::native_frame::ImportError::InvalidFrame(
@@ -92,8 +77,6 @@ fn copy_iosurface_to_cpu(
             "CEF IOSurface stride or allocation is too small",
         ));
     }
-    // SAFETY: `surface` is the live IOSurface above; the guard below pairs this lock
-    // with exactly one unlock.
     let status = unsafe { surface.lock(IOSurfaceLockOptions::ReadOnly, std::ptr::null_mut()) };
     if status != 0 {
         return Err(crate::native_frame::ImportError::Hal(format!(
@@ -107,7 +90,6 @@ fn copy_iosurface_to_cpu(
     unsafe extern "C-unwind" {
         fn IOSurfaceGetBaseAddress(surface: &IOSurfaceRef) -> Option<std::ptr::NonNull<c_void>>;
     }
-    // SAFETY: `surface` is live and locked read-only, so its base address is stable.
     let Some(base) = (unsafe { IOSurfaceGetBaseAddress(surface) }) else {
         return Err(crate::native_frame::ImportError::InvalidFrame(
             "CEF IOSurface has no CPU-visible base address",
@@ -126,11 +108,7 @@ fn copy_iosurface_to_cpu(
         )
     })?;
     for row in 0..size.height as usize {
-        // SAFETY: `row < height` and the allocation was checked to cover
-        // `stride * (height - 1) + row_bytes`, so the offset stays inside it.
         let start = unsafe { base.as_ptr().cast::<u8>().add(row * stride) };
-        // SAFETY: these `row_bytes` bytes lie inside the locked surface, which stays locked
-        // until `guard.unlock()`; the slice is copied out immediately.
         data.extend_from_slice(unsafe { std::slice::from_raw_parts(start, row_bytes) });
     }
     let unlock_status = guard.unlock();
@@ -169,11 +147,7 @@ fn snapshot_iosurface(
     unsafe extern "C" {
         fn CFRetain(cf: *const c_void) -> *const c_void;
     }
-    // SAFETY: `io_surface` is CEF's live IOSurfaceRef for this callback; the retain is
-    // balanced by `MetalTextureRef`'s release when it drops.
     unsafe { CFRetain(io_surface) };
-    // SAFETY: the surface was retained just above for this frame, which now owns that
-    // reference.
     let source = unsafe {
         crate::native_frame::MetalTextureRef::from_retained_raw_io_surface(
             io_surface as *mut c_void,
@@ -259,7 +233,6 @@ cef::wrap_render_handler! {
         ) {
             crate::callback_boundary(|| {
                 if let Some(rect) = rect {
-                    // GetViewRect is answered in DIP, not physical pixels.
                     let (w, h) = crate::callback_lock(&self.handler.metrics).logical();
                     rect.width = w;
                     rect.height = h;
@@ -316,8 +289,6 @@ cef::wrap_render_handler! {
                     };
                     slot.next_generation()
                 };
-                // SAFETY: CEF's OnPaint contract gives `buffer` as the complete packed BGRA image
-                // for `width` x `height`, valid for this callback.
                 let bitmap = unsafe {
                     crate::native_frame::CpuBitmap::from_cef_paint(buffer, width, height, generation)
                 };
@@ -362,12 +333,7 @@ cef::wrap_render_handler! {
                 if self.handler.frame_transfer == crate::FrameTransfer::CpuOnly {
                     return;
                 }
-                // CEF paints the popup widget (select dropdowns, autocomplete) as
-                // its own element rather than compositing it into the view, so it
-                // lands here with PET_POPUP and goes to a separate slot.
                 let is_popup = type_ == cef::PaintElementType::POPUP;
-                // macOS names this field for what it is: the paint info carries an
-                // IOSurfaceRef, not the Windows shared HANDLE.
                 let error_slot = if is_popup {
                     &self.handler.popup_error
                 } else {
@@ -500,7 +466,6 @@ cef::wrap_render_handler! {
                     })
                     .collect();
                 let Some(bounds) = crate::ime::bounds_union(&rects) else { return };
-                // CEF reports these in DIP, like popup geometry.
                 let bounds = crate::callback_lock(&self.handler.metrics).rect_to_physical(bounds);
                 let (start, end) = selected_range
                     .map(|r| (r.from, r.to))
@@ -520,8 +485,6 @@ cef::wrap_render_handler! {
                 log::debug!("on_popup_show({showing})");
                 self.handler.popup.set_visible(showing);
                 if !showing {
-                    // A hidden popup never paints again; drop the stale surface so
-                    // acquire_popup cannot hand back a dropdown that is gone.
                     let _ = crate::callback_lock(&self.handler.popup_slot).take();
                 }
 
@@ -643,7 +606,6 @@ cef::wrap_client! {
                 let Some(msg) = message else { return 0 };
                 let name = cef::CefString::from(&msg.name()).to_string();
                 if name == crate::app::EVAL_RESULT {
-                    // The renderer answering a request_script_result.
                     if let Some(args) = msg.argument_list() {
                         let id = cef::CefString::from(&args.string(0)).to_string();
                         let Ok(id) = id.parse::<u64>() else {
@@ -703,8 +665,6 @@ impl WeldClient {
         )
     }
 }
-
-// ── Life-span handler: popup policy ───────────────────────────────────────
 
 cef::wrap_life_span_handler! {
     pub(super) struct WeldLifeSpanHandler {
@@ -780,16 +740,30 @@ impl WeldLifeSpanHandler {
     }
 }
 
-// ── Request handler ───────────────────────────────────────────────────────
-
 cef::wrap_request_handler! {
     pub(super) struct WeldRequestHandler {
         events: Arc<WebEventQueue>,
         auth: Arc<crate::auth::AuthChallenges>,
         scripts: Arc<crate::app::PendingScripts>,
+        filter: Option<crate::RequestFilter>,
     }
 
     impl RequestHandler {
+        fn resource_request_handler(
+            &self,
+            _browser: Option<&mut cef::Browser>,
+            _frame: Option<&mut cef::Frame>,
+            _request: Option<&mut cef::Request>,
+            _is_navigation: ::std::os::raw::c_int,
+            _is_download: ::std::os::raw::c_int,
+            request_initiator: Option<&cef::CefString>,
+            _disable_default_handling: Option<&mut ::std::os::raw::c_int>,
+        ) -> Option<cef::ResourceRequestHandler> {
+            crate::callback_boundary(|| {
+                crate::request_filter::handler(self.filter.as_ref(), request_initiator)
+            })
+        }
+
         fn auth_credentials(
             &self,
             _browser: Option<&mut cef::Browser>,
@@ -816,13 +790,8 @@ cef::wrap_request_handler! {
 
                 let Some(callback) = callback else { return 0 };
                 if self.auth.is_enabled() {
-                    // Held for the host to answer. CEF's auth callback is
-                    // reference-counted and may be answered later, unlike the
-                    // download destination.
                     self.auth.hold(id, callback.clone());
                 } else {
-                    // Declined now rather than held: a host that never answers
-                    // would otherwise keep this request open forever.
                     callback.cancel();
                 }
                 1
@@ -863,12 +832,11 @@ impl WeldRequestHandler {
         events: Arc<WebEventQueue>,
         auth: Arc<crate::auth::AuthChallenges>,
         scripts: Arc<crate::app::PendingScripts>,
+        filter: Option<crate::RequestFilter>,
     ) -> cef::RequestHandler {
-        Self::new(events, auth, scripts)
+        Self::new(events, auth, scripts, filter)
     }
 }
-
-// ── Load handler ─────────────────────────────────────────────────────────
 
 cef::wrap_load_handler! {
     pub(super) struct WeldLoadHandler {
@@ -949,8 +917,6 @@ impl WeldLoadHandler {
     }
 }
 
-// ── Display handler ───────────────────────────────────────────────────────
-
 cef::wrap_display_handler! {
     pub(super) struct WeldDisplayHandler {
         inner: WeldRenderHandlerInner,
@@ -975,8 +941,6 @@ cef::wrap_display_handler! {
             })
         }
 
-        // CEF puts OnCursorChange on the display handler, not the render
-        // handler, and types the handle differently per platform (*mut u8 here).
         fn on_cursor_change(
             &self,
             _browser: Option<&mut cef::Browser>,
@@ -986,7 +950,7 @@ cef::wrap_display_handler! {
         ) -> ::std::os::raw::c_int {
             crate::callback_boundary(|| {
                 self.inner.cursor.set(crate::cursor::from_cef(type_));
-                1 // handled: under OSR the host owns the pointer
+                1
 
             })
         }
@@ -1003,15 +967,13 @@ cef::wrap_display_handler! {
                 push_navigation(
                     &self.inner.events,
                     crate::surface::NavigationEvent::ConsoleMessage {
-                        // cef_log_severity_t is repr(u32) here and repr(i32) on
-                        // Windows, so go through the reference rather than From.
                         level: *level.as_ref() as i32,
                         message: message.map(|m| m.to_string()).unwrap_or_default(),
                         source: source.map(|s| s.to_string()).unwrap_or_default(),
                         line,
                     }
                 );
-                0 // let CEF log it as well
+                0
 
             })
         }
@@ -1039,14 +1001,11 @@ impl WeldDisplayHandler {
     }
 }
 
-/// CEF hands strings back as `CefStringUserfree`, which is empty when unset.
 fn cef_string(s: cef::CefStringUserfree) -> String {
     let raw: Option<&cef::sys::_cef_string_utf16_t> = (&s).into();
     raw.map(|r| cef::CefStringUtf16::from(*r).to_string())
         .unwrap_or_default()
 }
-
-// ── Permission handler ────────────────────────────────────────────────────
 
 cef::wrap_permission_handler! {
     pub(super) struct WeldPermissionHandler {
@@ -1082,8 +1041,6 @@ cef::wrap_permission_handler! {
                 if self.permissions.is_enabled() {
                     self.permissions.hold(id, crate::permissions::Pending::Prompt(callback.clone()));
                 } else {
-                    // Denied now rather than held: an unanswered prompt leaves the
-                    // page waiting forever.
                     callback.cont(cef::PermissionRequestResult::DENY);
                 }
                 1
@@ -1117,9 +1074,6 @@ cef::wrap_permission_handler! {
                     crate::surface::NavigationEvent::PermissionRequested {
                         id,
                         origin: requesting_origin.map(|s| s.to_string()).unwrap_or_default(),
-                        // Media capture arrives on its own callback with its own
-                        // bits, so it is decoded from the media set rather than the
-                        // prompt set.
                         permissions: crate::permissions::decode_media(requested_permissions),
                         raw: requested_permissions,
                     }
@@ -1156,8 +1110,6 @@ impl WeldPermissionHandler {
     }
 }
 
-// ── Context menu handler ──────────────────────────────────────────────────
-
 cef::wrap_context_menu_handler! {
     pub(super) struct WeldContextMenuHandler {
         events: Arc<WebEventQueue>,
@@ -1174,8 +1126,6 @@ cef::wrap_context_menu_handler! {
         ) {
             crate::callback_boundary(|| {
                 if let Some(params) = params {
-                    // CEF reports DIP; every coordinate this API hands out or takes
-                    // is physical, so convert on the way out.
                     let scale = crate::callback_lock(&self.metrics).scale();
                     let flags = params.type_flags().as_ref().0;
                     push_navigation(
@@ -1191,9 +1141,6 @@ cef::wrap_context_menu_handler! {
                         }
                     );
                 }
-                // Empty the menu. CEF's own has nowhere to draw itself under
-                // windowless rendering, so leaving it populated only invites CEF to
-                // try; the host draws its own from the event above.
                 if let Some(model) = model {
                     model.clear();
                 }
@@ -1212,7 +1159,6 @@ cef::wrap_context_menu_handler! {
             let panic_callback = callback.as_ref().map(|value| (**value).clone());
             let fallback_result = if panic_callback.is_some() { 1 } else { 0 };
             crate::callback_boundary_on_panic(|| {
-                // Claim it and dismiss immediately: the event has already gone out.
                 if let Some(callback) = callback {
                     callback.cancel();
                 }
@@ -1236,8 +1182,6 @@ impl WeldContextMenuHandler {
     }
 }
 
-// ── DevTools protocol observer ────────────────────────────────────────────
-
 cef::wrap_dev_tools_message_observer! {
     pub(super) struct WeldDevToolsObserver {
         channel: Arc<crate::devtools::DevToolsChannel>,
@@ -1251,16 +1195,11 @@ cef::wrap_dev_tools_message_observer! {
             message: Option<&[u8]>,
         ) -> ::std::os::raw::c_int {
             crate::callback_boundary(|| {
-                // The raw wire format, results and events alike. Taking it here
-                // rather than from the parsed callbacks keeps what a host sees
-                // identical to what the protocol documents.
                 if self.channel.is_enabled()
                     && let Some(bytes) = message
                 {
                     self.channel.push(String::from_utf8_lossy(bytes).into_owned());
                 }
-                // 0: not consumed, so CEF still runs its own parsed callbacks for
-                // anything else that wants them.
                 0
 
             })
@@ -1289,8 +1228,6 @@ impl WeldDevToolsObserver {
         Self::new(channel, snapshots)
     }
 }
-
-// ── Find handler ──────────────────────────────────────────────────────────
 
 cef::wrap_find_handler! {
     pub(super) struct WeldFindHandler {
@@ -1327,8 +1264,6 @@ impl WeldFindHandler {
         Self::new(events)
     }
 }
-
-// ── PDF print callback ────────────────────────────────────────────────────
 
 cef::wrap_pdf_print_callback! {
     pub(super) struct WeldPdfCallback {

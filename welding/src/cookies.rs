@@ -1,28 +1,9 @@
-// Copyright 2026 Mark Alan Boykin
-// This Source Code Form is subject to the terms of the Mozilla Public
-// License, v. 2.0. If a copy of the MPL was not distributed with this
-// file, You can obtain one at https://mozilla.org/MPL/2.0/.
-// SPDX-License-Identifier: MPL-2.0
-
-//! Cookie reads and writes through CEF's global cookie manager.
-//!
-//! Every one of these is asynchronous in CEF: reads arrive one cookie at a
-//! time through a visitor, and writes report completion on a callback. So the
-//! host-facing shape is request-then-event rather than a blocking getter.
-//!
-//! A blocking getter is not merely unidiomatic here, it deadlocks. On Linux and
-//! macOS the host thread *is* CEF's UI thread, so waiting on it stops the loop
-//! that would deliver the answer. `scrying` settled on request/poll for the
-//! same reason.
-
 use std::sync::Mutex;
 
 #[cfg(feature = "cef-runtime")]
 use crate::surface::SameSite;
 use crate::surface::{CefSurfaceEvent, Cookie, WebEventQueue, WebRequestId};
 
-/// Collects a visitor's cookies until the read finishes, then hands the batch
-/// to the host exactly once.
 #[derive(Debug)]
 pub(crate) struct CookieJar {
     state: Mutex<Option<(WebRequestId, Vec<Cookie>)>>,
@@ -56,7 +37,6 @@ impl CookieJar {
         }
     }
 
-    /// Publish whatever has been collected as the answer.
     pub(crate) fn finish(&self, id: WebRequestId, error: Option<&str>) {
         let completion = {
             let mut state = crate::callback_lock(&self.state);
@@ -98,16 +78,6 @@ impl CookieJar {
     }
 }
 
-/// Publishes the batch when the visitor is destroyed.
-///
-/// CEF calls the visitor once per cookie and never at all when there are none,
-/// so completion cannot be detected from the callbacks alone: a store with no
-/// cookies would leave the host polling forever, unable to tell "none" from
-/// "not yet". CEF does release the visitor when the walk ends either way, so
-/// that release is the signal. This lives in a field of the visitor rather
-/// than in a `Drop` on the macro-generated type, which owns its own lifecycle.
-/// Cloneable, because CEF's wrapper type is: the answer is published when the
-/// *last* handle goes, not the first.
 #[derive(Debug, Clone)]
 pub(crate) struct FinishOnDrop(std::sync::Arc<FinishGuard>);
 
@@ -161,8 +131,6 @@ pub(crate) fn from_cef(c: &cef::Cookie) -> Cookie {
             cef::CookieSameSite::NO_RESTRICTION => Some(SameSite::None),
             _ => None,
         },
-        // CEF carries times as basetime microseconds; expose seconds so a host
-        // does not have to know that.
         expires_at: (c.has_expires != 0).then(|| c.expires.val as f64 / 1_000_000.0),
         partitioned: false,
     }
@@ -268,7 +236,6 @@ mod tests {
 
     #[test]
     fn an_empty_result_is_still_an_answer() {
-        // "no cookies" and "not answered yet" must not look the same to a host.
         let (jar, events) = jar();
         let id = WebRequestId::new(9);
         jar.begin(id).unwrap();
@@ -278,8 +245,6 @@ mod tests {
 
     #[test]
     fn dropping_the_visitor_publishes_the_answer() {
-        // The case that bit in practice: a store with no cookies never calls
-        // the visitor, so only its destruction can end the read.
         let (jar, events) = jar();
         let id = WebRequestId::new(11);
         jar.begin(id).unwrap();
@@ -323,8 +288,6 @@ mod tests {
     }
 }
 
-// ── CEF-side plumbing ────────────────────────────────────────────────────────
-
 #[cfg(feature = "cef-runtime")]
 mod cef_backed {
     use super::*;
@@ -349,9 +312,7 @@ mod cef_backed {
                     if let Some(cookie) = cookie {
                         self.jar.jar().push(self.jar.0.id, super::from_cef(cookie));
                     }
-                    // Completion is signalled by the visitor being dropped, not by
-                    // counting: see FinishOnDrop.
-                    1 // keep visiting
+                    1
                 }, 0, || self.jar.jar().finish(self.jar.0.id, Some("cookie visitor interrupted")))
             }
         }
@@ -368,10 +329,6 @@ mod cef_backed {
     }
 }
 
-/// Start a cookie read. `url` of `None` reads every cookie in the store.
-///
-/// The answer arrives later through [`CookieJar::take`]; an immediate `Ok`
-/// only means CEF accepted the request.
 #[cfg(feature = "cef-runtime")]
 pub(crate) fn request(
     browser: &cef::Browser,
@@ -440,11 +397,6 @@ pub(crate) fn delete(
     Ok(())
 }
 
-/// Return this browser's cookie manager, never CEF's process-global manager.
-///
-/// Every CEF producer receives a distinct RequestContext. Going through the
-/// browser host is what keeps the public cookie API in the same profile as the
-/// browser's navigation, local storage, cache, and permissions.
 #[cfg(feature = "cef-runtime")]
 fn manager(browser: &cef::Browser) -> Result<cef::CookieManager, crate::error::WeldError> {
     use cef::{ImplBrowser, ImplBrowserHost, ImplRequestContext};

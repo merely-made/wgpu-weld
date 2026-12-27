@@ -1,6 +1,3 @@
-// SPDX-License-Identifier: MPL-2.0
-// The caller owns the source until this call returns. Both paths produce
-// independent pixels, even when CEF immediately reuses its allocation.
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
 #include <GLES3/gl3.h>
@@ -157,7 +154,6 @@ static EGLImageKHR import_image(const struct copier *c, const struct source *s) 
         const struct plane *p = &s->planes[i];
         EGLint values[] = {p->fd, p->offset, p->pitch, (EGLint)s->modifier,
                            (EGLint)(s->modifier >> 32)};
-        // Omit modifier attributes entirely on an implicit allocation.
         const int fields = s->modifier == implicit_layout ? 3 : 5;
         for (int j = 0; j < fields; ++j) {
             attrs[n++] = keys[i][j];
@@ -168,7 +164,6 @@ static EGLImageKHR import_image(const struct copier *c, const struct source *s) 
     return c->create_image(c->display, EGL_NO_CONTEXT, EGL_LINUX_DMA_BUF_EXT, NULL, attrs);
 }
 
-// On success the fd belongs to the caller; failure returns a static reason.
 const char *weld_snapshot_gpu(struct copier *c, const struct source *s, int *out_fd,
                               uint32_t *pitch) {
     if (!c->context && !load_gpu(c)) {
@@ -228,7 +223,7 @@ const char *weld_snapshot_gpu(struct copier *c, const struct source *s, int *out
     c->glBindFramebuffer(GL_DRAW_FRAMEBUFFER, fbos[1]);
     c->glBlitFramebuffer(0, 0, s->width, s->height, 0, 0, s->width, s->height, GL_COLOR_BUFFER_BIT,
                          GL_NEAREST);
-    c->glFinish(); // CEF may overwrite the input on callback return.
+    c->glFinish();
     error = "GPU snapshot did not complete";
     if (c->glGetError()) {
         goto cleanup;

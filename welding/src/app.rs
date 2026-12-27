@@ -1,22 +1,3 @@
-// Copyright 2026 Mark Alan Boykin
-// This Source Code Form is subject to the terms of the Mozilla Public
-// License, v. 2.0. If a copy of the MPL was not distributed with this
-// file, You can obtain one at https://mozilla.org/MPL/2.0/.
-// SPDX-License-Identifier: MPL-2.0
-
-//! welding's `CefApp`: the renderer-side half of the runtime.
-//!
-//! CEF splits work across processes, and a `CefApp` is the only hook that
-//! exists in *both*. Without one, a host is confined to what the browser
-//! process can answer on its own, which is why script results were previously
-//! impossible rather than merely unwired: JavaScript evaluates in the renderer,
-//! and nothing was listening there.
-//!
-//! The app is constructed identically in the browser process (passed to
-//! `cef_initialize`) and in every subprocess (passed to `cef_execute_process`),
-//! because CEF hands the same object to both roles and takes the handlers each
-//! one needs.
-
 use std::sync::{Arc, Mutex};
 
 use crate::{
@@ -24,7 +5,6 @@ use crate::{
     surface::{CefSurfaceEvent, WebEventQueue, WebRequestId},
 };
 
-/// Accepted script requests that have not settled yet.
 #[derive(Debug)]
 pub(crate) struct PendingScripts {
     ids: Mutex<Vec<WebRequestId>>,
@@ -50,9 +30,6 @@ impl PendingScripts {
         Ok(())
     }
 
-    /// Retract a request when a platform reports synchronous send refusal.
-    /// Windows' cef-rs binding exposes this send as unit, while Linux and
-    /// macOS preserve CEF's integer acceptance result.
     #[allow(dead_code)]
     pub(crate) fn abort(&self, id: WebRequestId) {
         let mut ids = crate::callback_lock(&self.ids);
@@ -86,15 +63,9 @@ impl PendingScripts {
     }
 }
 
-/// Message names on the browser/renderer channel.
 pub(crate) const EVAL_REQUEST: &str = "weld.eval";
 pub(crate) const EVAL_RESULT: &str = "weld.eval.result";
 
-/// Wrap the caller's script so the renderer always returns a JSON string.
-///
-/// The indirection through a function keeps a bare expression working (`2+2`)
-/// alongside statements, and `JSON.stringify(undefined)` is itself `undefined`
-/// rather than a string, so that case is normalised to JSON `null`.
 pub(crate) fn wrap_script(script: &str) -> String {
     format!(
         "(function() {{ var __weld = (function() {{ return ({script}); }})(); \
@@ -155,8 +126,6 @@ mod cef_backed {
                     let id = cef::CefString::from(&args.string(0)).to_string();
                     let script = cef::CefString::from(&args.string(1)).to_string();
 
-                    // Evaluation has to happen inside the frame's V8 context, and
-                    // that context only exists here, in the renderer process.
                     let (ok, payload) = match frame.v8_context() {
                         Some(ctx) => {
                             let code: cef::CefString = super::wrap_script(&script).as_str().into();
@@ -211,7 +180,6 @@ mod cef_backed {
         }
 
         impl BrowserProcessHandler {
-            // Reaches the zygote too, before Linux renderers are forked from it.
             fn on_before_child_process_launch(&self, command_line: Option<&mut cef::CommandLine>) {
                 crate::callback_boundary(|| {
                     if let Some(cmd) = command_line && !self.url_schemes.is_empty() {
@@ -275,7 +243,6 @@ mod cef_backed {
                             None => cmd.append_switch(Some(&name)),
                         }
                     }
-                    // Subprocesses are told their features by the browser.
                     let browser = process_type.is_none_or(|t| t.to_string().is_empty());
                     if cfg!(target_os = "linux") && browser {
                         let name: cef::CefString = "disable-features".into();
@@ -297,8 +264,6 @@ mod cef_backed {
             )
         }
 
-        /// The subprocess has no config, only the command line the browser
-        /// process gave it.
         pub(crate) fn for_subprocess() -> cef::App {
             let args = std::env::args_os().map(|arg| arg.to_string_lossy().into_owned());
             Self::build(Vec::new(), crate::url_scheme::from_args(args))
@@ -333,8 +298,6 @@ mod tests {
 
     #[test]
     fn undefined_is_normalised_to_json_null() {
-        // JSON.stringify(undefined) is undefined, not a string, so without this
-        // the renderer would have nothing to send back.
         assert!(wrap_script("whatever").contains("__weld === undefined"));
     }
 

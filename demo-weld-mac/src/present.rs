@@ -1,13 +1,3 @@
-// Copyright 2026 Mark Alan Boykin
-// This Source Code Form is subject to the terms of the Mozilla Public
-// License, v. 2.0. If a copy of the MPL was not distributed with this
-// file, You can obtain one at https://mozilla.org/MPL/2.0/.
-// SPDX-License-Identifier: MPL-2.0
-
-//! Presenting the imported surfaces, and the unattended verdict.
-//!
-//! Split out of `main.rs` to stay under the 600-line ceiling.
-
 use crate::{
     DemoState, PIXEL_TOLERANCE, pixel_fixture_enabled, pixel_fixture_expected, probe, receipt,
     tear_fixture_enabled,
@@ -92,9 +82,6 @@ pub(crate) fn render(s: &mut DemoState) {
             rpass.draw(0..3, 0..1);
         }
 
-        // The popup goes over the view, clipped to the rect CEF asked for. Same
-        // pipeline, different viewport: the fullscreen triangle then covers
-        // exactly the popup's rectangle.
         if let (Some(popup), Some(popup_bg)) = (&s.popup, &popup_bg) {
             let vw = s.surface_config.width as f32;
             let vh = s.surface_config.height as f32;
@@ -112,12 +99,10 @@ pub(crate) fn render(s: &mut DemoState) {
     }
 
     s.host_ctx.queue.submit([enc.finish()]);
-    // wgpu 30 moved presentation from SurfaceTexture to Queue.
     s.host_ctx.queue.present(output);
     s.window.request_redraw();
 }
 
-/// Probe the last imported frame and print a verdict a log reader can trust.
 pub(crate) fn report(s: &mut DemoState) -> bool {
     let passed = match s.frame.as_ref() {
         Some(frame) => match if tear_fixture_enabled() {
@@ -241,7 +226,6 @@ pub(crate) fn report(s: &mut DemoState) -> bool {
         },
     };
 
-    // Popup verdict, only when a popup was actually asked for.
     if s.popups_imported > 0 {
         match s.popup.as_ref() {
             Some(popup) => {
@@ -278,7 +262,6 @@ pub(crate) fn report(s: &mut DemoState) -> bool {
     passed
 }
 
-/// Shared vocabulary to winit's icons.
 pub(crate) fn winit_cursor(shape: &welding::CursorShape) -> winit::window::Cursor {
     use welding::CursorShape as S;
     use winit::window::CursorIcon as I;

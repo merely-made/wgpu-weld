@@ -1,18 +1,3 @@
-// Copyright 2026 Mark Alan Boykin
-// This Source Code Form is subject to the terms of the Mozilla Public
-// License, v. 2.0. If a copy of the MPL was not distributed with this
-// file, You can obtain one at https://mozilla.org/MPL/2.0/.
-// SPDX-License-Identifier: MPL-2.0
-
-//! Popup *browsers*: `window.open` and `target=_blank`. (Popup *widgets*, such
-//! as `<select>` dropdowns, are [`crate::popup`].)
-//!
-//! CEF wants the decision inside `OnBeforePopup`, on its UI thread, which on
-//! Linux and macOS is the host's own thread. A host cannot be asked through the
-//! event queue there, so the decision is policy on
-//! [`CefSurfaceConfig::popup_policy`](crate::CefSurfaceConfig::popup_policy):
-//! fixed, or a function welding calls on the spot.
-
 use std::sync::Arc;
 
 #[cfg(feature = "cef-runtime")]
@@ -20,48 +5,24 @@ mod cef_host;
 #[cfg(feature = "cef-runtime")]
 pub(crate) use cef_host::{CreatedHook, Finish, PopupArgs, PopupBrowsers, Wired};
 
-/// Identifies a popup surface waiting to be taken from its opener.
 pub type PopupBrowserId = u32;
 
-/// What to do when a page opens a window.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum PopupAction {
-    /// Cancel it and report `NavigationEvent::NewWindowRequested`. The host
-    /// decides what to do with the URL; the page's `window.open` returns null.
     #[default]
     Report,
-    /// Cancel it without telling the host.
     Block,
-    /// Cancel it and load the URL in the surface that asked.
-    ///
-    /// Only for `http`, `https` and URLs of the requesting page's own scheme.
-    /// Anything else is reported instead, because a load the host starts skips
-    /// the checks Chromium applies to one a page starts.
     OpenInPlace,
-    /// Create it as another welding surface, sharing the opener's profile and
-    /// keeping `window.opener`, which sign-in flows often depend on.
-    ///
-    /// Arrives as `NavigationEvent::PopupBrowserOpened`; collect it with the
-    /// producer's `take_popup_browser`. It inherits the opener's configuration
-    /// and is no larger than the opener until the host resizes it. At most
-    /// [`MAX_UNCLAIMED`] may wait to be taken; further ones are reported. One
-    /// whose page closes it first may be gone when the host comes to take it.
     OpenSurface,
 }
 
-/// How many popup surfaces may wait to be taken before more are refused, so a
-/// host that never takes them cannot be made to accumulate browsers.
 pub const MAX_UNCLAIMED: usize = 8;
 
-/// How a surface answers a page that opens a window.
 #[derive(Clone)]
 #[non_exhaustive]
 pub enum PopupPolicy {
-    /// The same answer every time.
     Always(PopupAction),
-    /// Decide each one. Called on CEF's UI thread while the page waits, so it
-    /// must return promptly and must not call into the producer.
     Decide(Arc<dyn Fn(&PopupRequest) -> PopupAction + Send + Sync>),
 }
 
@@ -98,31 +59,25 @@ impl std::fmt::Debug for PopupPolicy {
     }
 }
 
-/// How the page asked for the window to appear.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum PopupDisposition {
     ForegroundTab,
     BackgroundTab,
-    /// `window.open` with window features.
     Popup,
     Window,
     #[default]
     Other,
 }
 
-/// A window a page wants to open.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct PopupRequest {
     pub url: String,
-    /// The frame that asked, which may be an embedded third party.
     pub frame_url: String,
-    /// The `window.open` or `target` name, empty when there is none.
     pub name: String,
     pub user_gesture: bool,
     pub disposition: PopupDisposition,
-    /// Width and height the page asked for, in CSS pixels.
     pub width: Option<u32>,
     pub height: Option<u32>,
 }
@@ -141,8 +96,6 @@ impl PopupRequest {
         }
     }
 
-    /// The popup's first size in physical pixels: what the page asked for,
-    /// bounded by the opener so a page cannot demand an enormous texture.
     fn initial_size(&self, opener: dpi::PhysicalSize<u32>, scale: f32) -> dpi::PhysicalSize<u32> {
         let fit = |asked: Option<u32>, limit: u32| {
             asked

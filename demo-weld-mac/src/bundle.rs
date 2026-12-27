@@ -1,31 +1,7 @@
-// Copyright 2026 Mark Alan Boykin
-// This Source Code Form is subject to the terms of the Mozilla Public
-// License, v. 2.0. If a copy of the MPL was not distributed with this
-// file, You can obtain one at https://mozilla.org/MPL/2.0/.
-// SPDX-License-Identifier: MPL-2.0
-
-//! Builds `demo-weld-mac.app`.
-//!
-//! The `cef` crate ships an equivalent `bundle-cef-app` binary, but a
-//! dependency's binaries cannot be selected with `cargo run -p`, so this calls
-//! the same library entry point instead. It builds both bins, lays out the
-//! `.app`, copies the framework in, and stamps the helper into all five Helper
-//! bundles.
-//!
-//! Run it from this crate's directory so the nested `cargo build --bin` calls
-//! resolve against this package:
-//!
-//! ```text
-//! cd demo-weld-mac && cargo run --bin bundle-demo-weld-mac
-//! ```
-
 #[cfg(target_os = "macos")]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     use cef::build_util::mac::{BundleInfo, build_bundle};
 
-    // cef's bundler launches nested `cargo build --bin ...` commands. Resolve
-    // those against this package even when the outer command starts at the
-    // workspace root, as CI and most users naturally do.
     std::env::set_current_dir(env!("CARGO_MANIFEST_DIR"))?;
 
     let output = std::path::PathBuf::from(

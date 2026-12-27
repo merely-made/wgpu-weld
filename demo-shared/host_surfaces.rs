@@ -1,20 +1,3 @@
-// Copyright 2026 Mark Alan Boykin
-// This Source Code Form is subject to the terms of the Mozilla Public
-// License, v. 2.0. If a copy of the MPL was not distributed with this
-// file, You can obtain one at https://mozilla.org/MPL/2.0/.
-// SPDX-License-Identifier: MPL-2.0
-
-//! Custom schemes and popup surfaces, included by all three demos.
-//!
-//! - `WELD_SCHEME=1` declares `weldapp` and serves it, plus the virtual host
-//!   `https://weld.test`, from this file. Load `weldapp://main/scheme` for a
-//!   page that checks the route and reports `scheme: PASS` or `scheme: FAIL`
-//!   in its title, or `weldapp://main/opener` for one that opens a window when
-//!   clicked.
-//! - `WELD_POPUPS=report|block|in-place|surface` picks the popup policy.
-//! - `WELD_POPUPS_LEAVE=1` never takes the popup surfaces, to check that they
-//!   close with their opener.
-
 use std::{
     sync::atomic::{AtomicBool, Ordering},
     time::Duration,
@@ -92,7 +75,6 @@ fn serve(request: UrlSchemeRequest, responder: UrlSchemeResponder) {
             }
             UrlSchemeResponse::new("text/plain", reply)
         },
-        // Answered later, from a thread of the host's own.
         "later" => {
             std::thread::spawn(move || {
                 std::thread::sleep(Duration::from_millis(300));
@@ -105,7 +87,6 @@ fn serve(request: UrlSchemeRequest, responder: UrlSchemeResponder) {
             return;
         },
         "dropped" => return,
-        // Held until the page aborts it, which `was-cancelled` then reports.
         "held" => {
             std::thread::spawn(move || {
                 for _ in 0..100 {
@@ -126,7 +107,6 @@ fn serve(request: UrlSchemeRequest, responder: UrlSchemeResponder) {
     responder.respond(response);
 }
 
-/// The popup surfaces a demo has taken from its producer.
 pub struct PopupSurfaces<P>(Vec<Taken<P>>);
 
 struct Taken<P> {
@@ -140,7 +120,6 @@ impl<P: CefSurfaceProducer> PopupSurfaces<P> {
         Self(Vec::new())
     }
 
-    /// Take an announced popup. `take` is the producer's `take_popup_browser`.
     pub fn opened(&mut self, id: PopupBrowserId, take: impl FnOnce(PopupBrowserId) -> Option<P>) {
         if std::env::var_os("WELD_POPUPS_LEAVE").is_some() {
             eprintln!("weld demo: popup surface #{id} left with its opener");
@@ -159,7 +138,6 @@ impl<P: CefSurfaceProducer> PopupSurfaces<P> {
         }
     }
 
-    /// Import frames, print events, and drop popups that closed themselves.
     pub fn tick(&mut self, host: &HostWgpuContext) {
         self.0.retain_mut(|popup| {
             let id = popup.id;
@@ -198,7 +176,6 @@ impl<P: CefSurfaceProducer> PopupSurfaces<P> {
         });
     }
 
-    /// Ask every popup to close, so CEF can shut down.
     pub fn close(&mut self) {
         for popup in &mut self.0 {
             let _ = popup.producer.close();

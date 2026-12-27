@@ -1,19 +1,3 @@
-// Copyright 2026 Mark Alan Boykin
-// This Source Code Form is subject to the terms of the Mozilla Public
-// License, v. 2.0. If a copy of the MPL was not distributed with this
-// file, You can obtain one at https://mozilla.org/MPL/2.0/.
-// SPDX-License-Identifier: MPL-2.0
-
-//! Reads a small center sample of the imported texture back to the CPU.
-//!
-//! This demo's whole reason to exist is proving that the DMABUF import produces
-//! a wgpu texture actually backed by CEF's buffer. A window on a screen nobody
-//! is watching proves nothing, and "it did not crash" proves nearly as little.
-//! Sampling real pixels does: if CEF painted example.com, the sample is not
-//! uniformly zero.
-
-/// 64 * 4 bytes = 256 bytes per row, which is exactly
-/// `COPY_BYTES_PER_ROW_ALIGNMENT`, so no padded-row handling is needed.
 const SIDE: u32 = 64;
 
 #[derive(Clone)]
@@ -30,8 +14,6 @@ impl Readback {
         self.non_zero_bytes > 0
     }
 
-    /// The blue-page fixture animates one CSS pixel at the top left. Every
-    /// physical pixel outside that marker must have the expected fill.
     pub fn wrong_page_pixels(
         &self,
         width: usize,
@@ -95,8 +77,6 @@ pub fn sample(
     sample_impl(device, queue, texture, false)
 }
 
-/// Read every pixel. Used only by the explicit tearing qualification, not the
-/// producer hot path.
 pub fn sample_full(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
@@ -215,13 +195,6 @@ fn sample_impl(
     })
 }
 
-/// Dump the whole imported texture as a binary PPM.
-///
-/// The center sample answers "did any pixels arrive". It cannot answer "are
-/// they in the right places", which is the question whenever the DMA-BUF
-/// modifier had to be assumed rather than read from CEF. A whole-texture image
-/// answers that at a glance: a wrong tiling reads as visible scrambling.
-/// PPM keeps this dependency-free; convert with ImageMagick to view.
 pub fn dump_ppm(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
@@ -231,8 +204,6 @@ pub fn dump_ppm(
     let width = texture.width();
     let height = texture.height();
     let unpadded = width * 4;
-    // copy_texture_to_buffer wants 256-aligned rows; 1366*4 is not, so the
-    // buffer carries padding that has to be skipped when writing pixels out.
     let padded =
         unpadded.div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
 
@@ -277,8 +248,6 @@ pub fn dump_ppm(
         })
         .map_err(|err| format!("poll while mapping dump failed: {err}"))?;
 
-    // CEF's imported frames are always BGRA, but a swapchain may be either,
-    // and this is also used on swapchain images. PPM wants RGB.
     let swap_bgr = matches!(
         texture.format(),
         wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb

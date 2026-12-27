@@ -1,7 +1,3 @@
-# The watch list: duplicated crates outside the convergence set, and each holder of an
-# older copy with its class. Written by `house duplicates` (eidetic, crates/house);
-# the weekly sweep rewrites it and no hook reads it. Eidetic's convergence plan D4.
-
 [[duplicate]]
 crate = "base64"
 copies = ["0.22.1 from crates.io", "0.23.1 from crates.io"]
@@ -164,7 +160,7 @@ holders = [
 
 [[duplicate]]
 crate = "rustix"
-copies = ["0.38.44 from crates.io", "1.1.6 from crates.io"]
+copies = ["0.38.44 from crates.io", "1.1.7 from crates.io"]
 holders = [
   { holds = "0.38.44", holder = "calloop 0.13.0", class = "drops it", newer = "0.14.5" },
   { holds = "0.38.44", holder = "calloop-wayland-source 0.3.0", class = "drops it", newer = "0.4.2" },
@@ -183,7 +179,6 @@ holders = [
 crate = "syn"
 copies = ["2.0.119 from crates.io", "3.0.10 from crates.io"]
 holders = [
-  { holds = "2.0.119", holder = "jni-macros 0.22.4", class = "latest" },
   { holds = "2.0.119", holder = "jni-sys-macros 0.4.1", class = "latest" },
   { holds = "2.0.119", holder = "num_enum_derive 0.7.6", class = "latest" },
   { holds = "2.0.119", holder = "thiserror-impl 1.0.69", class = "goes with it" },
@@ -194,7 +189,7 @@ holders = [
 
 [[duplicate]]
 crate = "thiserror"
-copies = ["1.0.69 from crates.io", "2.0.21 from crates.io"]
+copies = ["1.0.69 from crates.io", "2.0.24 from crates.io"]
 holders = [
   { holds = "1.0.69", holder = "calloop 0.13.0", class = "drops it", newer = "0.14.5" },
   { holds = "1.0.69", holder = "ndk 0.9.0", class = "latest" },
@@ -203,17 +198,17 @@ holders = [
 
 [[duplicate]]
 crate = "thiserror-impl"
-copies = ["1.0.69 from crates.io", "2.0.21 from crates.io"]
+copies = ["1.0.69 from crates.io", "2.0.24 from crates.io"]
 holders = [
   { holds = "1.0.69", holder = "thiserror 1.0.69", class = "goes with it" },
 ]
 
 [[duplicate]]
 crate = "windows-link"
-copies = ["0.101.0 from crates.io", "0.2.1 from crates.io"]
+copies = ["0.100.0 from crates.io", "0.101.0 from crates.io", "0.2.1 from crates.io"]
 holders = [
+  { holds = "0.100.0", holder = "jni 0.22.5", class = "latest" },
   { holds = "0.2.1", holder = "gethostname 1.1.0", class = "latest" },
-  { holds = "0.2.1", holder = "jni 0.22.4", class = "latest" },
   { holds = "0.2.1", holder = "libloading 0.8.9", class = "goes with it" },
   { holds = "0.2.1", holder = "libloading 0.9.1", class = "latest" },
   { holds = "0.2.1", holder = "parking_lot_core 0.9.12", class = "still needs it", newer = "0.10.0" },
@@ -234,6 +229,4 @@ holders = [
   { holds = "0.59.0", holder = "rustix 0.38.44", class = "goes with it" },
   { holds = "0.61.2", holder = "cef 156.7.0+156.0.31", class = "still needs it", newer = "158.1.1+158.0.7" },
   { holds = "0.61.2", holder = "errno 0.3.15", class = "latest" },
-  { holds = "0.61.2", holder = "rustix 1.1.6", class = "latest" },
-  { holds = "0.61.2", holder = "winapi-util 0.1.11", class = "latest" },
 ]

@@ -1,16 +1,3 @@
-// Copyright 2026 Mark Alan Boykin
-// This Source Code Form is subject to the terms of the Mozilla Public
-// License, v. 2.0. If a copy of the MPL was not distributed with this
-// file, You can obtain one at https://mozilla.org/MPL/2.0/.
-// SPDX-License-Identifier: MPL-2.0
-
-//! One `OnBeforePopup` for all three producers.
-//!
-//! CEF creates a popup browser itself, from the client and window info it is
-//! handed in the callback. A popup surface is therefore wired exactly like any
-//! other producer, except that its `cef::Browser` arrives later, through the
-//! new client's `OnAfterCreated`, instead of from a create call.
-
 use std::sync::{Arc, Mutex};
 
 use cef::*;
@@ -26,7 +13,6 @@ use crate::{
 
 type Created = Box<dyn FnOnce(cef::Browser) + Send>;
 
-/// Run once by a popup client's `OnAfterCreated`. Empty for ordinary surfaces.
 #[derive(Default)]
 pub(crate) struct CreatedHook(Mutex<Option<Created>>);
 
@@ -39,23 +25,18 @@ impl CreatedHook {
     }
 }
 
-/// Everything CEF needs to create a browser for a surface.
 pub(crate) struct Wired {
     pub(crate) client: cef::Client,
     pub(crate) window_info: cef::WindowInfo,
     pub(crate) settings: cef::BrowserSettings,
-    /// Reaches every renderer that hosts the browser.
     pub(crate) extra_info: Option<cef::DictionaryValue>,
     pub(crate) created: Arc<CreatedHook>,
 }
 
-/// Turns the browser CEF created into the producer it was wired for.
 pub(crate) type Finish<P> = Box<dyn FnOnce(cef::Browser) -> P + Send>;
 
 type Wire<P> = Box<dyn Fn(CefSurfaceConfig) -> Result<(Wired, Finish<P>), WeldError> + Send + Sync>;
 
-/// Applies one surface's popup policy and holds the popups it has opened until
-/// the host takes them.
 pub(crate) struct PopupBrowsers<P> {
     config: CefSurfaceConfig,
     metrics: Arc<Mutex<ViewMetrics>>,
@@ -70,7 +51,6 @@ struct State<P> {
     closing: bool,
 }
 
-/// The parts of `OnBeforePopup` that matter here.
 pub(crate) struct PopupArgs<'a> {
     pub(crate) browser: Option<&'a mut cef::Browser>,
     pub(crate) frame: Option<&'a mut cef::Frame>,
@@ -140,15 +120,12 @@ impl<P: CefSurfaceProducer + Send + 'static> PopupBrowsers<P> {
         })
     }
 
-    /// `OnBeforePopup`: 1 cancels the popup, 0 lets CEF create it.
     pub(crate) fn before_popup(self: &Arc<Self>, args: PopupArgs<'_>) -> i32 {
         let request = args.request();
         match self.config.popup_policy.action(&request) {
             PopupAction::Report => self.report(request),
             PopupAction::Block => {},
             PopupAction::OpenInPlace => {
-                // Not from inside the callback: the navigation can destroy the
-                // frame Chromium is still opening a window for.
                 if let Some(browser) = args.browser {
                     let mut task = LoadTask::new(browser.clone(), request.url);
                     cef::post_task(cef::ThreadId::UI, Some(&mut task));
@@ -191,7 +168,6 @@ impl<P: CefSurfaceProducer + Send + 'static> PopupBrowsers<P> {
     }
 
     fn wire_popup(self: &Arc<Self>, request: &PopupRequest) -> Result<Wired, WeldError> {
-        // Popups their page closed before the host took them hold no slot.
         let closed: Vec<_> = {
             let mut state = crate::callback_lock(&self.state);
             state
@@ -229,8 +205,6 @@ impl<P: CefSurfaceProducer + Send + 'static> PopupBrowsers<P> {
         state.last_id = state.last_id.wrapping_add(1);
         let id = state.last_id;
         if state.closing {
-            // Kept until it has closed, so the opener does not report itself
-            // closed while CEF still has this browser.
             drop(state);
             let _ = popup.close();
             crate::callback_lock(&self.state)
@@ -259,15 +233,12 @@ impl<P: CefSurfaceProducer + Send + 'static> PopupBrowsers<P> {
         Some(state.unclaimed.remove(index).1)
     }
 
-    /// The opener is going away: so do the popups nobody took. Ones the host
-    /// took are its own.
     pub(crate) fn close_unclaimed(&self) {
         let mut popups = {
             let mut state = crate::callback_lock(&self.state);
             state.closing = true;
             std::mem::take(&mut state.unclaimed)
         };
-        // Unlocked, because closing calls back into CEF.
         for (_, popup) in &mut popups {
             let _ = popup.close();
         }

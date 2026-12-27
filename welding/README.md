@@ -55,6 +55,30 @@ runtime gates still open for that historical release. 0.15.1
 accepts `cef >=154.5.0, <157.0.0` and has rendered with CEF
 `156.7.0+156.0.31` on Windows, Apple Silicon and AMD Linux.
 
+## 0.16.0 (2026-12-27)
+
+Public names now follow [`scrying`](https://crates.io/crates/scrying). Methods,
+types and unit variants keep their 0.15 names as deprecated aliases until the
+next breaking release. Fields cannot carry an alias, so the renamed ones break
+at once, and code that implements `CefSurfaceProducer` must use the new names.
+
+| 0.15 | 0.16 |
+|---|---|
+| `navigate_to_url`, `navigate_to_string` | `load_url`, `load_html` |
+| `poll_web_event`, `surface_mode`, `open_devtools` | `poll_web_surface_event`, `mode`, `open_devtools_window` |
+| `MouseEvent`, `KeyEvent` | `MouseInput`, `KeyboardInput` |
+| `TouchInput`, `ContactDevice`, `send_touch_input` | `PointerInput`, `PointerDevice`, `send_pointer_input` |
+| `FocusDirection::{Forward, Backward}` | `FocusReason::{Next, Previous}`, plus `Programmatic` |
+| `PermissionKind::{CameraStream, MicStream}` | `Camera`, `Microphone` |
+| `EventModifiers`: `ctrl`, `*_mouse_button` | `control`, `*_button` |
+| `Cookie`: `secure`, `http_only`, `expires` | `is_secure`, `is_http_only`, `expires_at` |
+| `AuthChallenged.origin_url` | `url` |
+
+`load_html` loads inline HTML. `navigate_to_string` handed it to CEF as an
+address, so it never loaded.
+
+`CefSurfaceConfig::request_filter` puts each request of a page to the host.
+
 ## 0.15.0 (2026-10-17)
 
 Breaking changes, which justify the minor bump:
@@ -192,6 +216,7 @@ and Fedora 44 on a ThinkPad (AMD Renoir/RADV, Mesa 26.1.5).
 | Popup widgets (`<select>`) | verified | **differs by macOS** [^macpopup] | verified on AMD/RADV |
 | Popup browsers (`window.open`) | verified | verified on M4 | verified on AMD/RADV |
 | Custom URL schemes and virtual hosts | verified | verified on M4 | verified on AMD/RADV |
+| Request filter [^filter] | verified | wired | verified |
 | Renderer crash recovery | verified | verified | verified on AMD/RADV [^linuxcrash] |
 | Visibility (`set_visible`) | verified | verified | wired |
 | DevTools window | refused by design [^devtools] | refused by design [^devtools] | refused by design [^devtools] |
@@ -336,6 +361,11 @@ child processes on Linux; the host process is untouched. Set
 `WELD_CEF_CORE_DUMPS=1` to keep the dumps, and the delay, when debugging a
 renderer. Hosts must reach CEF through `CefRuntime::execute_process_from` or
 `try_run_subprocess` to get this.
+
+[^filter]: Run on CEF 156 on 2026-12-24 with
+    `cargo test -p welding --features cef-runtime --test cef_request_filter -- --ignored`
+    on Windows 11 and Fedora. macOS shares the code and has only been compiled.
+    Web sockets are not covered on any of them.
 
 [^messages]: Measured on CEF 156 on 2026-12-16: Windows 11, the M4 iMac and
 Fedora on AMD. Surviving a renderer replacement is verified on Windows and
@@ -670,6 +700,26 @@ if let NavigationEvent::PopupBrowserOpened { id, .. } = event {
     self.popups.extend(producer.take_popup_browser(id));
 }
 ```
+
+The host can judge every request before it leaves:
+
+```rust,ignore
+let config = CefSurfaceConfig {
+    request_filter: Some(RequestFilter::new(|request| {
+        // request.url, .method, .kind, .page (the page shown) and .asker
+        if on_a_list(request) { RequestDecision::Block } else { RequestDecision::Allow }
+    })),
+    ..Default::default()
+};
+```
+
+It is asked about pages, frames, everything they load and what their workers
+fetch, and again at every redirect. `Redirect(address)` sends a request
+elsewhere. It runs on CEF's IO thread, so it must be quick. A blocked page
+leaves the one before it in place and reports `LoadError` with `ERR_ABORTED`.
+`page` is missing for the request that opens a page, and for what shared and
+service workers fetch; `asker` names their site. CEF opens web sockets without
+asking.
 
 IME composition goes in as text, and the page sees a real composition:
 

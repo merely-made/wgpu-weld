@@ -1,13 +1,3 @@
-// Copyright 2026 Mark Alan Boykin
-// This Source Code Form is subject to the terms of the Mozilla Public
-// License, v. 2.0. If a copy of the MPL was not distributed with this
-// file, You can obtain one at https://mozilla.org/MPL/2.0/.
-// SPDX-License-Identifier: MPL-2.0
-
-//! `CefPrintHandler`: carries CEF's print questions to the host. See
-//! [`crate::print`] for the sequence. CEF calls all of this on its UI thread,
-//! which on Linux is the thread that pumps the message loop.
-
 use std::sync::Arc;
 
 use cef::*;
@@ -37,7 +27,6 @@ fn apply(settings: &cef::PrintSettings, layout: &PrintLayout, device: &DeviceLay
             width: printable_width,
             height: printable_height,
         }),
-        // The sheet is always described in portrait.
         1,
     );
     settings.set_selection_only(layout.selection_only.into());
@@ -85,8 +74,6 @@ cef::wrap_print_handler! {
                     id,
                     has_selection: has_selection != 0,
                 });
-                // 0 cancels at once. A host that never answers would otherwise
-                // leave a page blocked inside window.print().
                 held.into()
             })
         }
@@ -144,7 +131,6 @@ pub(super) fn proceed(
     id: PrintId,
     layout: &PrintLayout,
 ) -> Result<(), WeldError> {
-    // Everything that can fail comes first, so the host may answer again.
     let device = layout.to_device()?;
     let mut settings = cef::print_settings_create()
         .ok_or_else(|| WeldError::BrowserOp("cef_print_settings_create returned null".into()))?;
@@ -169,7 +155,6 @@ pub(super) fn finish(prints: &LinuxPrints, id: PrintId) -> Result<(), WeldError>
     Ok(())
 }
 
-/// Close the current print, releasing any callback the host never answered.
 pub(super) fn end(prints: &LinuxPrints, events: &WebEventQueue) {
     let Some((id, stage)) = prints.end() else {
         return;

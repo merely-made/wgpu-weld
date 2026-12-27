@@ -1,27 +1,6 @@
-// Copyright 2026 Mark Alan Boykin
-// This Source Code Form is subject to the terms of the Mozilla Public
-// License, v. 2.0. If a copy of the MPL was not distributed with this
-// file, You can obtain one at https://mozilla.org/MPL/2.0/.
-// SPDX-License-Identifier: MPL-2.0
-
-//! The Chrome DevTools Protocol, straight through.
-//!
-//! This is the one thing the CEF lane can offer that a system webview cannot.
-//! Rather than wrap CDP in a typed API that would age badly against a protocol
-//! Chromium revises every release, `welding` passes the wire format in both
-//! directions: JSON in, JSON out, exactly as the protocol documents it, so any
-//! existing CDP client can drive it.
-//!
-//! CDP is chatty — a single `Page.enable` produces a steady stream of events —
-//! so the queue is bounded and counts what it drops rather than growing without
-//! limit behind a host that has stopped polling.
-
 use std::collections::VecDeque;
 use std::sync::Mutex;
 
-/// How many unread protocol messages to keep. Chosen to survive a burst from
-/// something like `Page.enable` while a host is busy rendering a frame, not to
-/// be a transcript: a host that wants every message must poll every tick.
 const MAX_QUEUED: usize = 512;
 
 #[derive(Default)]
@@ -45,7 +24,6 @@ impl DevToolsChannel {
         self.inner.lock().unwrap().enabled
     }
 
-    /// Queue one protocol message, dropping the oldest if the host is behind.
     pub(crate) fn push(&self, message: String) {
         let mut inner = self.inner.lock().unwrap();
         if inner.queue.len() >= MAX_QUEUED {
@@ -59,8 +37,6 @@ impl DevToolsChannel {
         self.inner.lock().unwrap().queue.pop_front()
     }
 
-    /// How many messages have been dropped for want of polling. Non-zero means
-    /// the host is not keeping up and its view of the protocol has gaps.
     pub(crate) fn dropped(&self) -> u64 {
         self.inner.lock().unwrap().dropped
     }
@@ -98,7 +74,6 @@ mod tests {
             c.push(format!("m{i}"));
         }
         assert_eq!(c.dropped(), 10, "drops must be counted, not silent");
-        // The newest survive; the oldest are the ones gone.
         assert_eq!(c.pop().as_deref(), Some("m10"));
     }
 
