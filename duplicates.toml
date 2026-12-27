@@ -160,7 +160,7 @@ holders = [
 
 [[duplicate]]
 crate = "rustix"
-copies = ["0.38.44 from crates.io", "1.1.6 from crates.io"]
+copies = ["0.38.44 from crates.io", "1.1.7 from crates.io"]
 holders = [
   { holds = "0.38.44", holder = "calloop 0.13.0", class = "drops it", newer = "0.14.5" },
   { holds = "0.38.44", holder = "calloop-wayland-source 0.3.0", class = "drops it", newer = "0.4.2" },
@@ -189,7 +189,7 @@ holders = [
 
 [[duplicate]]
 crate = "thiserror"
-copies = ["1.0.69 from crates.io", "2.0.21 from crates.io"]
+copies = ["1.0.69 from crates.io", "2.0.24 from crates.io"]
 holders = [
   { holds = "1.0.69", holder = "calloop 0.13.0", class = "drops it", newer = "0.14.5" },
   { holds = "1.0.69", holder = "ndk 0.9.0", class = "latest" },
@@ -198,7 +198,7 @@ holders = [
 
 [[duplicate]]
 crate = "thiserror-impl"
-copies = ["1.0.69 from crates.io", "2.0.21 from crates.io"]
+copies = ["1.0.69 from crates.io", "2.0.24 from crates.io"]
 holders = [
   { holds = "1.0.69", holder = "thiserror 1.0.69", class = "goes with it" },
 ]
@@ -229,5 +229,4 @@ holders = [
   { holds = "0.59.0", holder = "rustix 0.38.44", class = "goes with it" },
   { holds = "0.61.2", holder = "cef 156.7.0+156.0.31", class = "still needs it", newer = "158.1.1+158.0.7" },
   { holds = "0.61.2", holder = "errno 0.3.15", class = "latest" },
-  { holds = "0.61.2", holder = "rustix 1.1.6", class = "latest" },
 ]
