@@ -1,12 +1,21 @@
-#[cfg(target_os = "macos")]
+#[cfg(any(
+    target_os = "macos",
+    all(windows, not(any(feature = "wgpu-29", feature = "wgpu-30")))
+))]
 fn main() {}
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(
+    target_os = "macos",
+    all(windows, not(any(feature = "wgpu-29", feature = "wgpu-30")))
+)))]
 fn main() {
     hosted::main();
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(
+    target_os = "macos",
+    all(windows, not(any(feature = "wgpu-29", feature = "wgpu-30")))
+)))]
 mod hosted {
     use std::collections::BTreeSet;
     use std::io::{Read, Write};

@@ -77,6 +77,9 @@ at once, and code that implements `CefSurfaceProducer` must use the new names.
 `load_html` loads inline HTML. `navigate_to_string` handed it to CEF as an
 address, so it never loaded.
 
+`CefSurfaceEvent::WebMessage(message)` is now `WebMessage { message, url }`, with the
+address of the page that sent it.
+
 `CefSurfaceConfig::request_filter` puts each request of a page to the host.
 
 ## 0.15.0 (2026-10-17)
