@@ -11,15 +11,20 @@ description = "Linux demo: CEF accelerated OSR rendered into a wgpu surface via 
 name = "demo-weld-linux"
 path = "src/main.rs"
 
+[features]
+default = ["wgpu-30"]
+wgpu-30 = ["welding/wgpu-30"]
+wgpu-31 = ["welding/wgpu-31"]
+
 [dependencies]
-welding = { path = "../welding", features = ["cef-runtime"] }
-wgpu.workspace = true
+welding = { path = "../welding", default-features = false, features = ["cef-runtime"] }
 winit.workspace = true
 pollster = "0.4"
 log = "0.4"
 env_logger = "0.11"
 
 [target.'cfg(target_os = "linux")'.dependencies]
+cef.workspace = true
 raw-window-handle.workspace = true
 
 [lints]

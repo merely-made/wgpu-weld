@@ -25,7 +25,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let release = std::env::args().any(|arg| arg == "--release");
     let mut build = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
-    build.args(["build", "--locked", "--package", "demo-weld-win", "--lib"]);
+    build.args(["build", "--package", "demo-weld-win", "--lib"]);
     if release {
         build.arg("--release");
     }

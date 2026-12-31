@@ -85,6 +85,11 @@ impl std::fmt::Display for WebRequestId {
 pub enum CefSurfaceEvent {
     Navigation(NavigationEvent),
     WebMessage(String),
+    /// The producer hit a terminal failure and cannot deliver further frames.
+    /// The host should stop presenting the surface and recreate it.
+    ProducerFailed {
+        message: String,
+    },
     ScriptCompleted {
         id: WebRequestId,
         /// `Ok` carries JSON; `Err` carries the exception message.
@@ -166,9 +171,9 @@ pub enum CefSurfaceMode {
     /// Platform adapters copy or retain callback-scoped resources as needed
     /// before exposing host-owned textures to wgpu.
     AcceleratedPaint,
-    /// CPU-bitmap fallback via `OnPaint` (`feature = "cpu-paint-fallback"`).
+    /// Owned CPU pixels from software paint or a producer-side copy.
     /// Available regardless of GPU support; requires a texture upload per frame.
-    #[cfg(feature = "cpu-paint-fallback")]
+    #[cfg(any(feature = "cpu-paint-fallback",feature = "cef-runtime"))]
     CpuPaint,
     /// No viable surface path (missing CEF GPU support or unsupported OS).
     Unsupported,
@@ -226,11 +231,11 @@ impl CefSurfaceCapabilities {
         ));
         let accelerated_paint_available = runtime_feature_enabled && supported_platform;
         let cpu_paint_available =
-            runtime_feature_enabled && supported_platform && cfg!(feature = "cpu-paint-fallback");
+            runtime_feature_enabled && supported_platform && cfg!(any(feature = "cpu-paint-fallback", feature = "cef-runtime"));
         let preferred_mode = if accelerated_paint_available {
             CefSurfaceMode::AcceleratedPaint
         } else {
-            #[cfg(feature = "cpu-paint-fallback")]
+            #[cfg(any(feature = "cpu-paint-fallback",feature = "cef-runtime"))]
             {
                 if cpu_paint_available {
                     CefSurfaceMode::CpuPaint
@@ -238,7 +243,7 @@ impl CefSurfaceCapabilities {
                     CefSurfaceMode::Unsupported
                 }
             }
-            #[cfg(not(feature = "cpu-paint-fallback"))]
+            #[cfg(not(any(feature = "cpu-paint-fallback",feature = "cef-runtime")))]
             {
                 CefSurfaceMode::Unsupported
             }
@@ -714,6 +719,11 @@ impl CefSurfaceConfig {
 pub trait CefSurfaceProducer {
     fn surface_mode(&self) -> CefSurfaceMode;
 
+    /// The transfer policy configured at producer creation.
+    fn frame_transfer(&self) -> crate::FrameTransfer {
+        crate::FrameTransfer::PreferGpu
+    }
+
     fn capabilities(&self) -> CefSurfaceCapabilities {
         CefSurfaceCapabilities::probe()
     }
@@ -726,12 +736,43 @@ pub trait CefSurfaceProducer {
     /// importer or another ownership-preserving boundary.
     fn acquire_native_frame(&mut self) -> Option<crate::NativeFrame>;
 
+    /// Take the latest native or CPU frame, reporting a failure to produce the
+    /// requested transfer instead of treating it as an unchanged page.
+    fn try_acquire_native_frame(&mut self) -> Result<Option<crate::NativeFrame>, WeldError> {
+        Ok(self.acquire_native_frame())
+    }
+
     /// Acquire the most recently painted frame as a wgpu texture.
     /// Returns `Ok(None)` if no new frame is available since the last call.
     fn acquire_frame(
         &mut self,
         ctx: &HostWgpuContext,
     ) -> Result<Option<ImportedTexture>, WeldError>;
+
+    /// Acquire a texture and report how its pixels crossed to the host.
+    /// Uploading CPU pixels produces a GPU texture but still reports CPU paint.
+    /// A producer with per-frame fallback must override this fixed-mode default.
+    fn acquire_frame_with_mode(
+        &mut self,
+        ctx: &HostWgpuContext,
+    ) -> Result<Option<(ImportedTexture, CefSurfaceMode)>, WeldError> {
+        let frame = self.acquire_frame(ctx)?;
+        Ok(frame.map(|texture| (texture, self.surface_mode())))
+    }
+
+    /// Acquire a Windows DX12 frame from Weld's bounded reusable destination
+    /// pool. Call `release_after_submit` after the final queue submission that
+    /// reads the frame; an unreleased frame deliberately keeps its slot held.
+    /// Other platforms retain their existing one-shot import behavior.
+    #[cfg(windows)]
+    fn acquire_reusable_frame(
+        &mut self,
+        _ctx: &HostWgpuContext,
+    ) -> Result<Option<crate::ReusableImportedTexture>, WeldError> {
+        Err(WeldError::PlatformUnsupported(
+            "reusable imported frames are only available from the Windows CEF producer",
+        ))
+    }
 
     /// Acquire the most recently painted **popup widget** surface, if one is
     /// showing and has repainted since the last call.
@@ -1162,6 +1203,14 @@ pub trait CefSurfaceProducer {
     /// CEF-internal browser identifier. Useful for routing multi-browser
     /// callback events in the `CefClient` vtable.
     fn browser_id(&self) -> i32;
+
+    /// Whether CEF has finished closing this browser. A successful `close()`
+    /// only requests shutdown. Keep pumping CEF until this returns true,
+    /// then drop the producer before dropping the runtime. The default for
+    /// third-party producers is false (closure not confirmed).
+    fn is_closed(&self) -> bool {
+        false
+    }
 
     fn close(&mut self) -> Result<(), WeldError>;
 }

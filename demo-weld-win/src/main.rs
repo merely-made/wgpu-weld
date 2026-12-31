@@ -783,14 +783,25 @@ impl ApplicationHandler for DemoApp {
 
 #[allow(dead_code)]
 pub(crate) fn run_direct() -> i32 {
-    // MUST be first: CEF re-invokes this binary for renderer/GPU/utility subprocesses.
+    // The direct executable cannot supply CEF's Windows sandbox context. Keep
+    // the trusted-content path available only through an explicit opt-in.
     let cef_path = std::env::var("CEF_PATH")
         .expect("CEF_PATH must point to the CEF binary distribution (contains libcef.dll)");
+    if std::env::var("WELD_SANDBOX").as_deref() != Ok("unsandboxed") {
+        eprintln!(
+            "weld: Windows CEF is sandboxed by default; run the bootstrap bundle. \
+             Set WELD_SANDBOX=unsandboxed only for trusted content."
+        );
+        return 114;
+    }
     let sandbox = CefSandboxMode::UnsandboxedTrustedContent;
-    if let Some(code) = CefRuntime::execute_process_from(cef_path.as_ref(), sandbox)
-        .expect("weld: CEF subprocess probe failed — is CEF_PATH set correctly?")
-    {
-        return code;
+    match CefRuntime::execute_process_from(cef_path.as_ref(), sandbox) {
+        Ok(Some(code)) => return code,
+        Ok(None) => {}
+        Err(error) => {
+            eprintln!("weld: CEF subprocess probe failed: {error}");
+            return 115;
+        }
     }
 
     let runtime_config = runtime_config(&cef_path, sandbox);

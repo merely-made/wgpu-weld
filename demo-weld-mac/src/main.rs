@@ -25,6 +25,9 @@
 //! frame, logs a verdict, and exits unsuccessfully on a mismatch. `WELD_URL`
 //! overrides the page outside fixture mode. `WELD_TIMEOUT_SECS` (default 60)
 //! reports and exits even if the frames never arrive.
+//! `WELD_TEAR_FIXTURE=1` uses an embedded full-window black/white animation;
+//! after the configured imported-frame sequence, the final frame is read in
+//! full and mixed-color pixels fail the tearing check.
 //!
 //! Note that N should be small. Accelerated OSR only paints on change, so a
 //! static page delivers one frame and then goes quiet; asking for 30 frames of
@@ -64,6 +67,10 @@ use crate::keys::keycode_to_vk;
 const PIXEL_FIXTURE_URL: &str = concat!(
     "data:text/html;base64,",
     "PHN0eWxlPmh0bWwsYm9keXttYXJnaW46MDt3aWR0aDoxMDAlO2hlaWdodDoxMDAlO2JhY2tncm91bmQ6IzFlOTBmZn1pe3Bvc2l0aW9uOmZpeGVkO3dpZHRoOjFweDtoZWlnaHQ6MXB4fTwvc3R5bGU+PGk+PC9pPjxzY3JpcHQ+bGV0IG49MDtzZXRJbnRlcnZhbCgoKT0+ZG9jdW1lbnQucXVlcnlTZWxlY3RvcignaScpLnN0eWxlLmJhY2tncm91bmQ9bisrJTI/JyMwMDAnOicjZmZmJywxNik8L3NjcmlwdD4="
+);
+const TEAR_FIXTURE_URL: &str = concat!(
+    "data:text/html;base64,",
+    "PCFkb2N0eXBlIGh0bWw+PHN0eWxlPmh0bWwsYm9keXttYXJnaW46MDt3aWR0aDoxMDAlO2hlaWdodDoxMDAlO292ZXJmbG93OmhpZGRlbjtiYWNrZ3JvdW5kOiMwMDB9PC9zdHlsZT48c2NyaXB0PmxldCBuPTA7ZnVuY3Rpb24gZigpe2RvY3VtZW50LmJvZHkuc3R5bGUuYmFja2dyb3VuZENvbG9yPShuKyslMik/IiNmZmZmZmYiOiIjMDAwMDAwIjtyZXF1ZXN0QW5pbWF0aW9uRnJhbWUoZil9cmVxdWVzdEFuaW1hdGlvbkZyYW1lKGYpPC9zY3JpcHQ+"
 );
 pub(crate) const PIXEL_TOLERANCE: u8 = 8;
 
@@ -110,6 +117,10 @@ struct DemoState {
     producer: MacosCefProducer,
     blit: blit::Blit,
     frame: Option<ImportedTexture>,
+    tear_samples: u32,
+    tear_failures: u32,
+    tear_color_changes: u32,
+    tear_last_color: Option<[u8; 4]>,
     /// Cached popup widget surface. Held across frames because CEF only
     /// repaints it on change, and dropped when `popup_rect` goes to `None`.
     popup: Option<PopupSurface>,
@@ -456,6 +467,10 @@ impl DemoApp {
             producer,
             blit: pending.blit,
             frame: None,
+            tear_samples: 0,
+            tear_failures: 0,
+            tear_color_changes: 0,
+            tear_last_color: None,
             popup: None,
             frames_imported: 0,
             recover_url: pending.recover_url,
@@ -497,6 +512,40 @@ impl DemoApp {
         match s.producer.acquire_frame(&s.host_ctx) {
             Ok(Some(new_frame)) => {
                 s.frames_imported += 1;
+                if tear_fixture_enabled() {
+                    match probe::sample_full(
+                        &s.host_ctx.device,
+                        &s.host_ctx.queue,
+                        &new_frame.texture,
+                    ) {
+                        Ok(rb) => {
+                            s.tear_samples += 1;
+                            if !rb.uniform_within(8) {
+                                s.tear_failures += 1;
+                                log::error!(
+                                    "TEAR FIXTURE FAIL: imported frame #{} contains mixed pixels; first pixels {:?}",
+                                    s.frames_imported,
+                                    rb.first_pixels
+                                );
+                            }
+                            if let Some(color) = rb.first_pixels.first().copied() {
+                                if s.tear_last_color.is_some_and(|last| {
+                                    last.iter().zip(color).any(|(a, b)| a.abs_diff(b) > 128)
+                                }) {
+                                    s.tear_color_changes += 1;
+                                }
+                                s.tear_last_color = Some(color);
+                            }
+                        },
+                        Err(error) => {
+                            s.tear_failures += 1;
+                            log::error!(
+                                "TEAR FIXTURE FAIL: could not read imported frame #{}: {error}",
+                                s.frames_imported
+                            );
+                        },
+                    }
+                }
                 log::info!(
                     "imported frame #{} ({}x{} {:?})",
                     s.frames_imported,
@@ -792,9 +841,9 @@ fn main() {
     log::info!("framework directory: {}", frameworks.display());
 
     let sandbox = match std::env::var("WELD_SANDBOX").as_deref() {
-        Ok("sandboxed") => CefSandboxMode::Sandboxed,
-        Ok(value) => panic!("WELD_SANDBOX must be 'sandboxed' or unset, got {value:?}"),
-        Err(std::env::VarError::NotPresent) => CefSandboxMode::UnsandboxedTrustedContent,
+        Ok("unsandboxed") => CefSandboxMode::UnsandboxedTrustedContent,
+        Ok("sandboxed") | Err(std::env::VarError::NotPresent) => CefSandboxMode::Sandboxed,
+        Ok(value) => panic!("WELD_SANDBOX must be 'sandboxed' or 'unsandboxed', got {value:?}"),
         Err(error) => panic!("WELD_SANDBOX is not valid Unicode: {error}"),
     };
     let mut config = CefRuntimeConfig::new(&frameworks, sandbox);
@@ -892,7 +941,7 @@ fn main() {
             break;
         }
     }
-    if pixel_fixture_enabled() && app.fixture_result != Some(true) {
+    if (pixel_fixture_enabled() || tear_fixture_enabled()) && app.fixture_result != Some(true) {
         std::process::exit(1);
     }
 }
@@ -901,7 +950,14 @@ pub(crate) fn pixel_fixture_enabled() -> bool {
     std::env::var_os("WELD_PIXEL_FIXTURE").is_some()
 }
 
+pub(crate) fn tear_fixture_enabled() -> bool {
+    std::env::var_os("WELD_TEAR_FIXTURE").is_some()
+}
+
 fn initial_url() -> String {
+    if tear_fixture_enabled() {
+        return TEAR_FIXTURE_URL.into();
+    }
     if pixel_fixture_enabled() {
         PIXEL_FIXTURE_URL.into()
     } else {

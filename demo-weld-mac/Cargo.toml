@@ -36,7 +36,7 @@ log = "0.4"
 env_logger = "0.11"
 
 [target.'cfg(target_os = "macos")'.dependencies]
-cef = { workspace = true, features = ["accelerated_osr"] }
+cef = { workspace = true, features = ["build-util"] }
 # For the bundler's BundleInfo version field.
 semver = "1"
 

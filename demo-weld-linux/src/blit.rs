@@ -6,6 +6,8 @@
 
 //! Full-screen blit of an imported CEF surface onto the window surface.
 
+use welding::wgpu;
+
 const BLIT_WGSL: &str = "
 struct VOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> }
 

@@ -1,8 +1,18 @@
 # welding
 
 Embed Chromium in a `wgpu` application. `welding` drives the Chromium Embedded
-Framework in accelerated off-screen rendering mode and hands each painted frame
-to the host as a GPU texture on the host's own device, with no CPU round trip.
+Framework off screen and delivers each frame to the host's own device.
+On the source candidate, hosts can require GPU transfer, require CPU pixels,
+or use the default: try the GPU, then use CPU pixels if that fails.
+Uploading CPU pixels for display still counts as CPU transfer.
+Pass `FrameTransfer` to `WindowsCefProducer::new_with_transfer` or
+`MacosCefProducer::new_with_transfer`; on Linux set
+`LinuxFrameOptions::transfer` in `LinuxCefProducer::new_with_frame_options`.
+`WgpuTextureImporter::import_with_transfer` also checks the policy when
+importing an already-produced frame.
+`CefSurfaceProducer::frame_transfer()` gives the configured policy.
+`acquire_frame_with_mode` returns the actual path alongside each texture,
+including when GPU import fails and the default delivers CPU pixels.
 
 Use it when you want a full Chromium in your renderer, and you are willing to
 ship Chromium to get it. If you would rather use the webview the OS already
@@ -10,15 +20,19 @@ has, its sibling [`scrying`](https://crates.io/crates/scrying) covers that lane;
 [`grafting`](https://crates.io/crates/grafting) is the texture-interop core all
 three Weld platform imports use.
 
+With default features turned off, select a host row explicitly, including
+when enabling `cef-runtime`. CEF uses Weld's importer and does not choose
+the host's wgpu version.
+
 The crate defaults to wgpu 30 and also carries `wgpu-29` and `wgpu-28`
 features. Pick the row matching the host, with default features disabled for
 29 or 28. `welding::wgpu` re-exports the selected version so public device and
 texture types cannot silently come from a different major.
 
-The current CEF runtime is intentionally explicit about its security posture:
-pass `CefSandboxMode::UnsandboxedTrustedContent` to the subprocess entry point
-and to `CefRuntimeConfig::new`. That mode disables Chromium's process sandbox
-and is for trusted-content embedding, not arbitrary untrusted browsing.
+Sandboxing is the default policy (`CefSandboxMode::default()`). Pass
+`CefSandboxMode::UnsandboxedTrustedContent` explicitly to both subprocess
+entry and `CefRuntimeConfig::new` only for trusted-content embedding. That mode
+disables Chromium's process sandbox and is not for arbitrary untrusted browsing.
 
 **The default row changed in 0.11.0**, from 29 to 30. A consumer taking default
 features moves major with it; pin `default-features = false, features =
@@ -28,6 +42,7 @@ How far each row has been taken:
 
 | row | evidence |
 | --- | --- |
+| `wgpu-31` | CEF 156 compiled on Windows and the Intel Mac. On Linux, the AMD Vulkan GPU tear and CPU full-page fixtures passed. |
 | `wgpu-30` (default) | live GPU-import receipts on all three paths; the current Graft-backed wrappers compile on Windows, Apple Silicon, and AMD/RADV Linux |
 | `wgpu-29` | compiles on all three hosts; DX12 and Metal retain their live receipts, while content-preserving CEF DMABUF import now returns a typed version error |
 | `wgpu-28` | compiles on all three hosts; **not** exercised on hardware, and CEF DMABUF import returns the same typed version error |
@@ -37,9 +52,9 @@ Version 0.15.0 targets CEF 154 (`154.5.0+154.0.34`, Chromium
 runtime; CEF 151 binaries are not supported. The migration was qualified on
 Windows (receipts under `../docs/receipts/cef154_windows_20261007/`). The
 historical tables below continue to describe CEF 151, with fresh Mac and Linux
-runtime gates still open. Main's lockfile has since moved to CEF 156
-(`156.7.0+156.0.31`) under a `>=154.5.0` requirement; see the repository README
-for what has run there.
+runtime gates still open for that historical release. The unpublished 0.15.1
+candidate accepts `cef >=154.5.0, <157.0.0` and has rendered with CEF
+`156.7.0+156.0.31` on Windows, Apple Silicon and AMD Linux.
 
 ## 0.15.0 (2026-10-17)
 
@@ -71,15 +86,14 @@ desktop platform. Linux had only
 ever worked on Intel/Mesa; AMD/RADV was refused with a typed error until
 0.12.0, for reasons the `[^linux]` note below explains.
 
-Welding uses published `grafting` 0.6.0 and delegates every native wgpu wrapper
+Welding uses registry `grafting` 0.6.2 and delegates every native wgpu wrapper
 to its owned, value-consuming import API. CEF-specific callback
 ownership, the Windows copy, IOSurface construction, and Linux modifier policy
 remain here. DX12 converts Weld's owned handle into `OwnedHandle` once, Metal
 moves the retained `MTLTexture`, and Linux hands Graft a deduplicated `OwnedFd`
-buffer table with per-plane indices. Required CI jobs compile the real CEF demo
-on Windows, macOS, and Linux in addition to the nine-row library matrix. Trusted
-runners execute the pixel fixture on NVIDIA/DX12, RADV/native Wayland, Intel
-Metal, and Apple Silicon Metal.
+buffer table with per-plane indices. The private fleet gate compiles the CEF
+demos on Windows, macOS, and Linux; headed pixel fixtures remain tied to the
+host and GPU named in their local receipts.
 
 **0.13.0 builds against CEF 151** (`cef` `151.8.0+151.3.24`); 0.12.0 shipped
 CEF 147 and 0.12.1 moved the published line to 151. The library compiled
@@ -204,23 +218,26 @@ outside that callback, then retry `try_new_with_prepared_profile` until it
 returns the producer. Calling CEF's pump inside winit re-enters AppKit and
 aborts the process.
 
-[^linux]: Linux needs the DMABUF buffer to carry a DRM format modifier.
-Intel/Mesa supplies an explicit one and the frame import is verified there.
-AMD/RADV hands over `DRM_FORMAT_MOD_INVALID` instead, and importing that needs
-`VK_EXT_image_drm_format_modifier` on the wgpu device. Create the unified host
-device through `welding::build_dmabuf_capable_device`; Graft adds the complete
-DMA-BUF extension set, including `VK_EXT_queue_family_foreign`.
+[^linux]: For direct Vulkan import, the DMA-BUF must describe its actual
+layout. Create the host device with `welding::build_dmabuf_capable_device`;
+Graft enables the DMA-BUF extensions, acquires the image from the foreign
+queue family, and registers its layout with wgpu. Rows 28 and 29 cannot
+register that foreign state at the HAL boundary; row 30 supports it.
 
-**Which row you are on decides what happens.** wgpu enables that extension from
-**30** onward and exposes it as `VULKAN_EXTERNAL_MEMORY_DMA_BUF`. Graft also
-acquires CEF's image from Vulkan's foreign queue family and registers the
-resulting shader-readable state with wgpu. That complete content-preserving
-contract is available on row 30. An implicit buffer is deliberately treated as
-`DRM_FORMAT_MOD_LINEAR`, verified on RADV by dumping the whole imported texture
-rather than counting non-zero bytes, which a wrongly tiled buffer would also
-pass. Rows 28 and 29 cannot register the established state at the HAL boundary,
-so Welding refuses CEF DMABUF import there with a typed error even when the
-modifier is explicit.
+Some CEF 156 configurations report `DRM_FORMAT_MOD_INVALID`, meaning the
+layout is unspecified. It does **not** mean `DRM_FORMAT_MOD_LINEAR`. On AMD,
+assuming linear produced black tiles across a blue page even though its center
+looked correct. The candidate snapshots the input before CEF reuses it. EGL
+reads the actual layout and blits to explicitly described storage. If that
+fails, GBM can map the input and copy packed pixels while it is still valid.
+
+`LinuxCefProducer::new` prefers GPU transfer with CPU fallback. Use
+`new_with_frame_options` and set `LinuxFrameOptions::transfer` to
+`FrameTransfer::GpuOnly` or `CpuOnly` to forbid switching. CPU-only asks CEF
+for software paint. `try_acquire_native_frame` returns the owned GPU or CPU
+frame, or an error; `acquire_frame` presents it on the host's wgpu device.
+Hosts using multiple render nodes can set `LinuxFrameOptions::render_node`
+to the node used by Chromium. These changes are not in the published 0.15.0.
 
 The popup row reads "opens" because it was measured on the AMD machine while
 that refusal was still in force: CEF offered the dropdown and reported its
@@ -394,7 +411,7 @@ producer.print_to_pdf(Path::new("/tmp/page.pdf"))?;
 
 // The user agent is process-wide, not per producer -- CEF takes it in
 // CefSettings, so every producer under one runtime shares it.
-let sandbox = CefSandboxMode::UnsandboxedTrustedContent;
+let sandbox = CefSandboxMode::default();
 let mut runtime = CefRuntimeConfig::new(&cef_path, sandbox);
 runtime.user_agent_product = Some("MyApp/1.0".into());  // or user_agent for all of it
 ```
@@ -577,7 +594,7 @@ if let NavigationEvent::ContentProcessTerminated { status, .. } = event {
 Reaching Chromium behaviour that has no CEF API:
 
 ```rust,ignore
-let sandbox = CefSandboxMode::UnsandboxedTrustedContent;
+let sandbox = CefSandboxMode::default();
 let mut config = CefRuntimeConfig::new(&cef_path, sandbox);
 config.command_line_switches = vec![("disable-popup-blocking".into(), None)];
 ```
@@ -589,6 +606,33 @@ let caps = producer.capabilities();
 // Every Supported here is pinned to a handler that exists; anything missing
 // carries a reason string explaining why.
 ```
+
+## Why not CEF's own texture importer?
+
+The Rust `cef` crate's optional `accelerated_osr` feature includes
+`cef::osr_texture_import`. Weld does not enable or call it. In CEF 156, the
+Windows importer opens CEF's D3D11 texture, allocates a new wgpu texture,
+submits a copy, then waits on `device.poll(PollType::Wait)` before returning.
+That is a useful minimal ownership example, but it allocates and blocks once
+per paint. Weld instead uses a fixed three-texture destination pool and one
+shared completion fence for consumer-side reuse.
+
+CEF's Windows accelerated-paint contract provides no keyed mutex or source
+fence, and returns the resource to its pool when the callback returns. A Weld
+destination fence orders host reads before destination reuse, and the slot
+also remains held while a consumer alias exists. If all three slots are held,
+Weld applies backpressure instead of overwriting an in-use frame. Destination
+textures, the source-copy event query, flush scratch, and CPU-fallback staging
+texture are reused (staging is recreated only on size/format changes).
+Per-publication wrappers and handles are still created, and keyed-mutex
+`AcquireSync` can wait up to 500 ms. More importantly, the destination fence
+cannot tell CEF to delay source reuse: the callback returns the source to
+CEF's pool. The D3D11 copy therefore still flushes and waits for its event
+query inside the callback before returning. Removing that CPU wait without a
+CEF-provided source fence or changed lifetime contract would permit CEF to
+overwrite a source still being copied. The destination reuse goal is
+implemented; a fully CPU-wait-free source path remains blocked by CEF's
+callback lifetime contract.
 
 ## CEF foibles
 
@@ -604,12 +648,14 @@ winit, wgpu, or any thread pool:
 ```rust,no_run
 fn main() {
     let cef_path = std::env::var("CEF_PATH").expect("CEF_PATH required");
-    let sandbox = welding::CefSandboxMode::UnsandboxedTrustedContent;
+    let sandbox = welding::CefSandboxMode::default();
+    #[cfg(not(windows))]
     if let Some(code) = welding::CefRuntime::execute_process_from(cef_path.as_ref(), sandbox)
         .expect("failed to probe CEF subprocess role")
     {
         std::process::exit(code);
     }
+    // Sandboxed Windows builds enter through CEF's bootstrap client DLL.
     let config = welding::CefRuntimeConfig::new(cef_path, sandbox);
     // initialize CEF with config, then create browsers
 }
@@ -625,8 +671,9 @@ context. See `demo-weld-mac` for a working bundle, helper, and bundler.
 
 ### 2. Sandbox policy
 
-Sandbox policy is explicit and has no default. Pass the same local value to
-the subprocess entry point and `CefRuntimeConfig::new`.
+The default mode is `CefSandboxMode::Sandboxed`. Pass the same local value to
+the subprocess entry point and `CefRuntimeConfig::new`. Unsandboxed operation
+requires an explicit `UnsandboxedTrustedContent` choice.
 
 `CefSandboxMode::Sandboxed` sets `CefSettings.no_sandbox = 0`. Linux then uses
 CEF's native Chromium sandbox selection. macOS additionally initializes
@@ -635,7 +682,7 @@ CEF's native Chromium sandbox selection. macOS additionally initializes
 hardware proof before an application treats the sandbox as part of its
 security boundary.
 
-Windows CEF 151 uses a different shape: `bootstrap.exe` creates the sandbox
+Windows CEF using the M138+ sandbox uses a different shape: `bootstrap.exe` creates the sandbox
 context and calls an exported `RunWinMain` entry point in the application's
 client DLL. That entry point borrows the supplied instance and context with
 `CefWindowsSandboxContext::from_raw`, then calls its `execute_process` and
@@ -649,11 +696,12 @@ demos, not arbitrary web content.
 
 ### 3. Handle lifetime
 
-The resource `OnAcceleratedPaint` hands over is callback-scoped. `welding`
-copies or retains it inside the callback and only ever exposes an owned
-resource: a D3D11 copy into a weld-owned shared texture on Windows, a
-`CFRetain`ed `IOSurface` on macOS, `dup(2)`ed plane fds on Linux. Never hold
-CEF's own handle past the callback.
+CEF can reuse the storage from `OnAcceleratedPaint` once the callback returns.
+In 0.15.1 Weld copies the pixels before then: into a shared D3D texture on
+Windows, a host Metal texture on macOS, or an owned DMA-BUF on Linux.
+Retaining an IOSurface or duplicating its Linux counterpart's file
+descriptor alone does not freeze the pixels. With CPU transfer, the host
+receives its own pixel buffer instead.
 
 ### 4. Distribution
 
@@ -669,8 +717,9 @@ crates download and link it at build time.
   pending-wiring error; `CefSurfaceCapabilities::probe()` also reports the
   CEF-backed browser features as unsupported, which keeps `cargo check` cheap
   without overstating runtime support.
-- `cpu-paint-fallback` (off by default) enables the slower `OnPaint` CPU-bitmap
-  path, for when accelerated OSR is unavailable.
+- `cpu-paint-fallback` exposes CPU bitmap frames for custom producers built
+  without CEF. With `cef-runtime`, CPU transfer is already available. Select
+  `FrameTransfer::CpuOnly`, `GpuOnly` or `PreferGpu` on the producer.
 
 ## License
 

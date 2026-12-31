@@ -16,7 +16,7 @@ pub(crate) unsafe fn metal_device(
     #[cfg(all(
         feature = "wgpu-28",
         not(feature = "wgpu-29"),
-        not(feature = "wgpu-30")
+        not(any(feature = "wgpu-30", feature = "wgpu-31"))
     ))]
     {
         use foreign_types_shared::ForeignType;
@@ -29,7 +29,7 @@ pub(crate) unsafe fn metal_device(
             )
         }
     }
-    #[cfg(any(feature = "wgpu-29", feature = "wgpu-30"))]
+    #[cfg(any(feature = "wgpu-29", feature = "wgpu-30", feature = "wgpu-31"))]
     {
         Some(hal_device.raw_device().clone())
     }

@@ -38,7 +38,7 @@ impl CookieJar {
     }
 
     pub(crate) fn begin(&self, id: WebRequestId) -> Result<(), crate::error::WeldError> {
-        let mut state = self.state.lock().unwrap();
+        let mut state = crate::callback_lock(&self.state);
         if state.is_some() {
             return Err(crate::error::WeldError::BrowserOp(
                 "a cookie read is already in flight".into(),
@@ -48,16 +48,18 @@ impl CookieJar {
         Ok(())
     }
 
-    pub(crate) fn push(&self, cookie: Cookie) {
-        if let Some((_, batch)) = self.state.lock().unwrap().as_mut() {
+    pub(crate) fn push(&self, id: WebRequestId, cookie: Cookie) {
+        if let Some((active, batch)) = crate::callback_lock(&self.state).as_mut()
+            && *active == id
+        {
             batch.push(cookie);
         }
     }
 
     /// Publish whatever has been collected as the answer.
-    pub(crate) fn finish(&self, id: WebRequestId) {
+    pub(crate) fn finish(&self, id: WebRequestId, error: Option<&str>) {
         let completion = {
-            let mut state = self.state.lock().unwrap();
+            let mut state = crate::callback_lock(&self.state);
             match state.take() {
                 Some((active_id, batch)) if active_id == id => Some(batch),
                 Some(active) => {
@@ -70,13 +72,13 @@ impl CookieJar {
         if let Some(batch) = completion {
             self.events.push(CefSurfaceEvent::CookiesCompleted {
                 id,
-                result: Ok(batch),
+                result: error.map_or_else(|| Ok(batch), |why| Err(why.to_owned())),
             });
         }
     }
 
     pub(crate) fn abort(&self, id: WebRequestId) {
-        let mut state = self.state.lock().unwrap();
+        let mut state = crate::callback_lock(&self.state);
         if state
             .as_ref()
             .is_some_and(|(active_id, _)| *active_id == id)
@@ -86,7 +88,7 @@ impl CookieJar {
     }
 
     pub(crate) fn fail_active(&self, reason: &str) {
-        let active = self.state.lock().unwrap().take();
+        let active = crate::callback_lock(&self.state).take();
         if let Some((id, _)) = active {
             self.events.push(CefSurfaceEvent::CookiesCompleted {
                 id,
@@ -119,7 +121,7 @@ struct FinishGuard {
 impl Drop for FinishGuard {
     fn drop(&mut self) {
         if self.armed.load(std::sync::atomic::Ordering::Acquire) {
-            self.jar.finish(self.id);
+            crate::callback_boundary(|| self.jar.finish(self.id, None));
         }
     }
 }
@@ -220,15 +222,35 @@ mod tests {
         let (jar, events) = jar();
         let id = WebRequestId::new(7);
         jar.begin(id).unwrap();
-        jar.push(cookie("a"));
-        jar.push(cookie("b"));
+        jar.push(id, cookie("a"));
+        jar.push(id, cookie("b"));
         assert!(events.poll().is_none(), "an unfinished visit must not emit");
 
-        jar.finish(id);
+        jar.finish(id, None);
         let (completed_id, batch) = completed(&events).unwrap();
         assert_eq!(completed_id, id);
         assert_eq!(batch.len(), 2);
         assert!(events.poll().is_none(), "a batch is delivered exactly once");
+    }
+
+    #[test]
+    fn an_interrupted_visitor_cannot_publish_a_partial_batch_or_write_to_its_successor() {
+        let (jar, events) = jar();
+        let id = WebRequestId::new(1);
+        jar.begin(id).unwrap();
+        jar.push(id, cookie("partial"));
+        jar.finish(id, Some("cookie visitor interrupted"));
+        assert!(matches!(events.poll(), Some(CefSurfaceEvent::CookiesCompleted {
+            id: completed_id, result: Err(_),
+        }) if completed_id == id));
+
+        let next = WebRequestId::new(2);
+        jar.begin(next).unwrap();
+        jar.push(id, cookie("late"));
+        jar.finish(id, None);
+        jar.finish(next, None);
+        assert!(completed(&events).unwrap().1.is_empty());
+        assert!(events.poll().is_none());
     }
 
     #[test]
@@ -237,7 +259,7 @@ mod tests {
         let first = WebRequestId::new(1);
         jar.begin(first).unwrap();
         assert!(jar.begin(WebRequestId::new(2)).is_err());
-        jar.finish(first);
+        jar.finish(first, None);
         assert_eq!(completed(&events).unwrap().0, first);
         jar.begin(WebRequestId::new(2)).unwrap();
     }
@@ -248,7 +270,7 @@ mod tests {
         let (jar, events) = jar();
         let id = WebRequestId::new(9);
         jar.begin(id).unwrap();
-        jar.finish(id);
+        jar.finish(id, None);
         assert_eq!(completed(&events), Some((id, Vec::new())));
     }
 
@@ -289,7 +311,7 @@ mod tests {
         let id = WebRequestId::new(15);
         jar.begin(id).unwrap();
         jar.fail_active("browser closed");
-        jar.finish(id);
+        jar.finish(id, None);
         assert!(matches!(
             events.poll(),
             Some(CefSurfaceEvent::CookiesCompleted { id: seen, result: Err(reason) })
@@ -320,13 +342,15 @@ mod cef_backed {
                 total: ::std::os::raw::c_int,
                 _delete_cookie: Option<&mut ::std::os::raw::c_int>,
             ) -> ::std::os::raw::c_int {
-                let _ = (count, total);
-                if let Some(cookie) = cookie {
-                    self.jar.jar().push(super::from_cef(cookie));
-                }
-                // Completion is signalled by the visitor being dropped, not by
-                // counting: see FinishOnDrop.
-                1 // keep visiting
+                crate::callback_boundary_on_panic(|| {
+                    let _ = (count, total);
+                    if let Some(cookie) = cookie {
+                        self.jar.jar().push(self.jar.0.id, super::from_cef(cookie));
+                    }
+                    // Completion is signalled by the visitor being dropped, not by
+                    // counting: see FinishOnDrop.
+                    1 // keep visiting
+                }, 0, || self.jar.jar().finish(self.jar.0.id, Some("cookie visitor interrupted")))
             }
         }
     }

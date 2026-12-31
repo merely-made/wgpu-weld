@@ -40,7 +40,7 @@ impl PendingScripts {
     }
 
     pub(crate) fn begin(&self, id: WebRequestId) -> Result<(), WeldError> {
-        let mut ids = self.ids.lock().unwrap();
+        let mut ids = crate::callback_lock(&self.ids);
         if ids.contains(&id) {
             return Err(WeldError::BrowserOp(
                 "that script request id is already in flight".into(),
@@ -55,7 +55,7 @@ impl PendingScripts {
     /// macOS preserve CEF's integer acceptance result.
     #[allow(dead_code)]
     pub(crate) fn abort(&self, id: WebRequestId) {
-        let mut ids = self.ids.lock().unwrap();
+        let mut ids = crate::callback_lock(&self.ids);
         if let Some(index) = ids.iter().position(|pending| *pending == id) {
             ids.remove(index);
         }
@@ -63,7 +63,7 @@ impl PendingScripts {
 
     pub(crate) fn complete(&self, id: WebRequestId, result: Result<String, String>) {
         let accepted = {
-            let mut ids = self.ids.lock().unwrap();
+            let mut ids = crate::callback_lock(&self.ids);
             ids.iter()
                 .position(|pending| *pending == id)
                 .map(|index| ids.remove(index))
@@ -76,7 +76,7 @@ impl PendingScripts {
     }
 
     pub(crate) fn fail_all(&self, reason: &str) {
-        let ids = std::mem::take(&mut *self.ids.lock().unwrap());
+        let ids = std::mem::take(&mut *crate::callback_lock(&self.ids));
         for id in ids {
             self.events.push(CefSurfaceEvent::ScriptCompleted {
                 id,
@@ -119,63 +119,65 @@ mod cef_backed {
                 _source_process: cef::ProcessId,
                 message: Option<&mut cef::ProcessMessage>,
             ) -> ::std::os::raw::c_int {
-                let (Some(frame), Some(message)) = (frame, message) else {
-                    return 0;
-                };
-                if cef::CefString::from(&message.name()).to_string() != EVAL_REQUEST {
-                    return 0;
-                }
-                let Some(args) = message.argument_list() else {
-                    return 0;
-                };
-                let id = cef::CefString::from(&args.string(0)).to_string();
-                let script = cef::CefString::from(&args.string(1)).to_string();
+                crate::callback_boundary(|| {
+                    let (Some(frame), Some(message)) = (frame, message) else {
+                        return 0;
+                    };
+                    if cef::CefString::from(&message.name()).to_string() != EVAL_REQUEST {
+                        return 0;
+                    }
+                    let Some(args) = message.argument_list() else {
+                        return 0;
+                    };
+                    let id = cef::CefString::from(&args.string(0)).to_string();
+                    let script = cef::CefString::from(&args.string(1)).to_string();
 
-                // Evaluation has to happen inside the frame's V8 context, and
-                // that context only exists here, in the renderer process.
-                let (ok, payload) = match frame.v8_context() {
-                    Some(ctx) => {
-                        let code: cef::CefString = super::wrap_script(&script).as_str().into();
-                        let url: cef::CefString = "weld://eval".into();
-                        let mut retval: Option<cef::V8Value> = None;
-                        let mut exception: Option<cef::V8Exception> = None;
-                        let ran = ctx.eval(
-                            Some(&code),
-                            Some(&url),
-                            0,
-                            Some(&mut retval),
-                            Some(&mut exception),
-                        );
-                        if ran != 0 {
-                            let value = retval
-                                .as_ref()
-                                .filter(|v| v.is_string() != 0)
-                                .map(|v| cef::CefString::from(&v.string_value()).to_string())
-                                .unwrap_or_else(|| "null".to_owned());
-                            (1, value)
-                        } else {
-                            let message = exception
-                                .as_ref()
-                                .map(|e| cef::CefString::from(&e.message()).to_string())
-                                .unwrap_or_else(|| "script evaluation failed".to_owned());
-                            (0, message)
+                    // Evaluation has to happen inside the frame's V8 context, and
+                    // that context only exists here, in the renderer process.
+                    let (ok, payload) = match frame.v8_context() {
+                        Some(ctx) => {
+                            let code: cef::CefString = super::wrap_script(&script).as_str().into();
+                            let url: cef::CefString = "weld://eval".into();
+                            let mut retval: Option<cef::V8Value> = None;
+                            let mut exception: Option<cef::V8Exception> = None;
+                            let ran = ctx.eval(
+                                Some(&code),
+                                Some(&url),
+                                0,
+                                Some(&mut retval),
+                                Some(&mut exception),
+                            );
+                            if ran != 0 {
+                                let value = retval
+                                    .as_ref()
+                                    .filter(|v| v.is_string() != 0)
+                                    .map(|v| cef::CefString::from(&v.string_value()).to_string())
+                                    .unwrap_or_else(|| "null".to_owned());
+                                (1, value)
+                            } else {
+                                let message = exception
+                                    .as_ref()
+                                    .map(|e| cef::CefString::from(&e.message()).to_string())
+                                    .unwrap_or_else(|| "script evaluation failed".to_owned());
+                                (0, message)
+                            }
                         }
-                    }
-                    None => (0, "frame has no V8 context".to_owned()),
-                };
+                        None => (0, "frame has no V8 context".to_owned()),
+                    };
 
-                let name: cef::CefString = EVAL_RESULT.into();
-                if let Some(mut reply) = cef::process_message_create(Some(&name)) {
-                    if let Some(list) = reply.argument_list() {
-                        let id: cef::CefString = id.as_str().into();
-                        list.set_string(0, Some(&id));
-                        list.set_int(1, ok);
-                        let payload: cef::CefString = payload.as_str().into();
-                        list.set_string(2, Some(&payload));
+                    let name: cef::CefString = EVAL_RESULT.into();
+                    if let Some(mut reply) = cef::process_message_create(Some(&name)) {
+                        if let Some(list) = reply.argument_list() {
+                            let id: cef::CefString = id.as_str().into();
+                            list.set_string(0, Some(&id));
+                            list.set_int(1, ok);
+                            let payload: cef::CefString = payload.as_str().into();
+                            list.set_string(2, Some(&payload));
+                        }
+                        frame.send_process_message(cef::ProcessId::BROWSER, Some(&mut reply));
                     }
-                    frame.send_process_message(cef::ProcessId::BROWSER, Some(&mut reply));
-                }
-                1
+                    1
+                })
             }
         }
     }
@@ -188,7 +190,7 @@ mod cef_backed {
 
         impl App {
             fn render_process_handler(&self) -> Option<cef::RenderProcessHandler> {
-                Some(self.render_process_handler.clone())
+                crate::callback_boundary(|| Some(self.render_process_handler.clone()))
             }
 
             fn on_before_command_line_processing(
@@ -196,20 +198,22 @@ mod cef_backed {
                 _process_type: Option<&cef::CefString>,
                 command_line: Option<&mut cef::CommandLine>,
             ) {
-                use cef::ImplCommandLine;
-                let Some(cmd) = command_line else {
-                    return;
-                };
-                for (name, value) in self.switches.iter() {
-                    let name: cef::CefString = name.as_str().into();
-                    match value {
-                        Some(value) => {
-                            let value: cef::CefString = value.as_str().into();
-                            cmd.append_switch_with_value(Some(&name), Some(&value));
+                crate::callback_boundary(|| {
+                    use cef::ImplCommandLine;
+                    let Some(cmd) = command_line else {
+                        return;
+                    };
+                    for (name, value) in self.switches.iter() {
+                        let name: cef::CefString = name.as_str().into();
+                        match value {
+                            Some(value) => {
+                                let value: cef::CefString = value.as_str().into();
+                                cmd.append_switch_with_value(Some(&name), Some(&value));
+                            }
+                            None => cmd.append_switch(Some(&name)),
                         }
-                        None => cmd.append_switch(Some(&name)),
                     }
-                }
+                })
             }
         }
     }
